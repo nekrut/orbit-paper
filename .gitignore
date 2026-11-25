@@ -19,6 +19,7 @@ __pycache__/
 manuscript/cover_letter*
 manuscript/author_submission.tsv
 manuscript/Letter_to_Miao_et_al*
+manuscript/declaration_of_interests*
 
 # Local runs and scratch directories
 bacillus-rnaseq-run/

@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1200" role="img" aria-label="Verifiable Agentic Science on Public Infrastructure Graphical Abstract">
+
+    <defs>
+      <filter id="gaShadow" x="-6%" y="-6%" width="114%" height="118%">
+        <feDropShadow dx="0" dy="2.2" stdDeviation="2.2" flood-color="#000000" flood-opacity="0.28"/>
+      </filter>
+      <filter id="gaPillShadow" x="-6%" y="-8%" width="114%" height="124%">
+        <feDropShadow dx="0" dy="1.8" stdDeviation="1.6" flood-color="#000000" flood-opacity="0.22"/>
+      </filter>
+      <marker id="gaArrow" markerUnits="userSpaceOnUse" viewBox="0 0 13 10"
+              refX="11.2" refY="5.0" markerWidth="13" markerHeight="10" orient="auto">
+        <path d="M 0.5,0.8 L 12.2,5.0 L 0.5,9.2 Z" fill="#000000"/>
+      </marker>
+      <marker id="gaArrowStart" markerUnits="userSpaceOnUse" viewBox="0 0 13 10"
+              refX="1.8" refY="5.0" markerWidth="13" markerHeight="10" orient="auto">
+        <path d="M 12.5,0.8 L 0.8,5.0 L 12.5,9.2 Z" fill="#000000"/>
+      </marker>
+    </defs>
+<rect width="1200" height="1200" fill="#FFFFFF"/>
+<text x="600.0" y="48.0" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="31" font-weight="700" fill="#000000" text-anchor="middle">Verifiable Agentic Science on Public Infrastructure</text>
+<text x="600.0" y="82.0" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="18" font-weight="400" fill="#000000" text-anchor="middle">Open execution and automatic provenance for biological data analysis</text>
+<rect x="50.0" y="108.0" width="1100.0" height="232.0" rx="12.0" fill="#F4CCCC" stroke="none" filter="url(#gaShadow)"/>
+<text x="600.0" y="148.0" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="22" font-weight="700" fill="#000000" text-anchor="middle">Private Agentic Runs Break Reproducibility</text>
+<rect x="86.0" y="176.0" width="300.0" height="132.0" rx="10.0" fill="#EA9999" stroke="none" filter="url(#gaPillShadow)"/>
+<text x="236.0" y="230.1" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="19" font-weight="600" fill="#000000" text-anchor="middle">30 Unassisted Agents</text>
+<text x="236.0" y="275.0" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16.5" font-weight="400" fill="#000000" text-anchor="middle">18 conflicting pipelines</text>
+<rect x="450.0" y="176.0" width="300.0" height="132.0" rx="10.0" fill="#EA9999" stroke="none" filter="url(#gaPillShadow)"/>
+<text x="600.0" y="230.1" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="19" font-weight="600" fill="#000000" text-anchor="middle">26 Untracked Scripts</text>
+<text x="600.0" y="275.0" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16.5" font-weight="400" fill="#000000" text-anchor="middle">Private files vanish</text>
+<rect x="814.0" y="176.0" width="300.0" height="132.0" rx="10.0" fill="#EA9999" stroke="none" filter="url(#gaPillShadow)"/>
+<text x="964.0" y="230.1" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="19" font-weight="600" fill="#000000" text-anchor="middle">Static Opaque Figures</text>
+<text x="964.0" y="275.0" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16.5" font-weight="400" fill="#000000" text-anchor="middle">Hidden paper errors</text>
+<line x1="392.0" y1="242.0" x2="442.0" y2="242.0" stroke="#000000" stroke-width="2.8" marker-end="url(#gaArrow)"/>
+<line x1="756.0" y1="242.0" x2="806.0" y2="242.0" stroke="#000000" stroke-width="2.8" marker-end="url(#gaArrow)"/>
+<line x1="600.0" y1="344.0" x2="600.0" y2="404.0" stroke="#000000" stroke-width="3.2" marker-end="url(#gaArrow)"/>
+<text x="624.0" y="381.0" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16.5" font-weight="600" fill="#000000" text-anchor="start">Move agent execution onto public compute</text>
+<rect x="50.0" y="412.0" width="1100.0" height="342.0" rx="12.0" fill="#CFE2F3" stroke="none" filter="url(#gaShadow)"/>
+<text x="600.0" y="452.0" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="22" font-weight="700" fill="#000000" text-anchor="middle">The Galactic Plane: Open Compute and Automatic Provenance</text>
+<rect x="100.0" y="478.0" width="460.0" height="102.0" rx="10.0" fill="#9FC5E8" stroke="none" filter="url(#gaPillShadow)"/>
+<text x="330.0" y="519.8" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="19" font-weight="600" fill="#000000" text-anchor="middle">Any Coding Agent</text>
+<text x="330.0" y="554.5" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16.5" font-weight="400" fill="#000000" text-anchor="middle">Open plugins and curated skills</text>
+<rect x="640.0" y="478.0" width="460.0" height="102.0" rx="10.0" fill="#9FC5E8" stroke="none" filter="url(#gaPillShadow)"/>
+<text x="870.0" y="519.8" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="19" font-weight="600" fill="#000000" text-anchor="middle">Orbit Desktop Workbench</text>
+<text x="870.0" y="554.5" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16.5" font-weight="400" fill="#000000" text-anchor="middle">Execution guard and live notebook</text>
+<line x1="330.0" y1="584.0" x2="330.0" y2="624.0" stroke="#000000" stroke-width="2.8" marker-end="url(#gaArrow)"/>
+<line x1="870.0" y1="584.0" x2="870.0" y2="624.0" stroke="#000000" stroke-width="2.8" marker-end="url(#gaArrow)"/>
+<rect x="100.0" y="630.0" width="1000.0" height="98.0" rx="10.0" fill="#9FC5E8" stroke="none" filter="url(#gaPillShadow)"/>
+<text x="600.0" y="670.2" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="20" font-weight="700" fill="#000000" text-anchor="middle">UseGalaxy &amp; Free National Supercomputers (CPU + GPU)</text>
+<text x="600.0" y="703.5" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16.5" font-weight="400" fill="#000000" text-anchor="middle">Vetted workflows, containerized tools, and permanent histories</text>
+<line x1="236.0" y1="758.0" x2="236.0" y2="816.0" stroke="#000000" stroke-width="2.8" marker-end="url(#gaArrow)"/>
+<line x1="600.0" y1="758.0" x2="600.0" y2="816.0" stroke="#000000" stroke-width="2.8" marker-end="url(#gaArrow)"/>
+<line x1="964.0" y1="758.0" x2="964.0" y2="816.0" stroke="#000000" stroke-width="2.8" marker-end="url(#gaArrow)"/>
+<rect x="50.0" y="824.0" width="1100.0" height="336.0" rx="12.0" fill="#D9EAD3" stroke="none" filter="url(#gaShadow)"/>
+<text x="600.0" y="864.0" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="22" font-weight="700" fill="#000000" text-anchor="middle">Verifiable Audits &amp; Discovery Across 48 Datasets (7 Studies)</text>
+<rect x="78.0" y="892.0" width="316.0" height="152.0" rx="10.0" fill="#B6D7A8" stroke="none" filter="url(#gaPillShadow)"/>
+<text x="236.0" y="954.3" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="19" font-weight="600" fill="#000000" text-anchor="middle">Published Paper Audits</text>
+<text x="236.0" y="1006.0" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16" font-weight="400" fill="#000000" text-anchor="middle">Pooling, prefixes, 3x spatial fix</text>
+<rect x="442.0" y="892.0" width="316.0" height="152.0" rx="10.0" fill="#B6D7A8" stroke="none" filter="url(#gaPillShadow)"/>
+<text x="600.0" y="954.3" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="19" font-weight="600" fill="#000000" text-anchor="middle">GPU Phylogenomics</text>
+<text x="600.0" y="1006.0" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16" font-weight="400" fill="#000000" text-anchor="middle">97% malaria VIRs in 20–21 folds</text>
+<rect x="806.0" y="892.0" width="316.0" height="152.0" rx="10.0" fill="#B6D7A8" stroke="none" filter="url(#gaPillShadow)"/>
+<text x="964.0" y="954.3" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="19" font-weight="600" fill="#000000" text-anchor="middle">42 Pathogen Epidemics</text>
+<text x="964.0" y="1006.0" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16" font-weight="400" fill="#000000" text-anchor="middle">Dated in seconds vs. days</text>
+<rect x="130.0" y="1072.0" width="940.0" height="62.0" rx="10.0" fill="#FFE599" stroke="none" filter="url(#gaPillShadow)"/>
+<text x="600.0" y="1109.2" font-family="'Lexend', 'Avenir Next', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="18" font-weight="600" fill="#000000" text-anchor="middle">Open source and ready to use today worldwide: galaxyproject.org/agents</text>
+</svg>
