@@ -13,6 +13,7 @@
 \usepackage[font=small,labelfont=bf]{caption}
 \usepackage{cite}
 \usepackage{hyperref}
+\usepackage{lineno}
 
 \makeatletter
 \g@addto@macro\UrlBreaks{\do\/\do\-\do\_\do\.\do\:\do\=\do\+\do\0\do\1\do\2\do\3\do\4\do\5\do\6\do\7\do\8\do\9}
@@ -62,6 +63,7 @@
 \begin{document}
 
 \maketitle
+\linenumbers
 
 \section*{Abstract}
 Agentic science is coming. Coding agents already turn plain-language instructions into complex analyses, yet they break reproducibility. On a single dataset, 30 unassisted agents split into 18 conflicting pipelines whose custom scripts, parameter edits, and intermediate files stay private and vanish when sessions end. A public system that enforces best practices and preserves complete provenance is the only path to reliable, responsible agentic science. Here we describe such a system. It connects any coding agent to free national cyberinfrastructure so analyses run through curated skills and vetted workflows with automatic provenance. Across seven studies spanning 48 transcriptomic, chromatin, single-cell, spatial, structural, and epidemic datasets, agents reproduced core signals, ran GPU-scale discovery, and uncovered undocumented pooling, annotation mismatches, custom filtering, and subsampled inputs in published papers. To our knowledge, this is the first open platform built to scale verifiable agentic science to researchers worldwide and solve its defining crisis: irreproducibility.
