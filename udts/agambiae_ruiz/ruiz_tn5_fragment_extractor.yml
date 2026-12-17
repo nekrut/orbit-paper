@@ -1,0 +1,253 @@
+citations: null
+class: GalaxyUserTool
+configfiles: null
+container: quay.io/biocontainers/samtools:1.22.1--h96c455f_0
+description: Collate-by-name AWK/samtools ATAC Tn5 shift and fragment extractor
+edam_operations: null
+edam_topics: null
+help:
+  content: |-
+    Apply Ruiz-style ATAC Tn5 cut-site shifting to paired-end BAM records and split shifted fragments into nucleosome-free and mononucleosome classes.
+
+    This v0.1.3 implementation avoids Python and first uses `samtools collate` so read mates are grouped by name before AWK processing. That avoids the high-memory mate hash required by coordinate-sorted BAM streaming.
+
+    Inputs are deduplicated, properly paired, coordinate-sorted BAMs. The tool applies +4 bp to plus-strand cut sites and -5 bp to minus-strand cut sites, and writes nucleosome-free fragments using the configured 50 to <130 bp threshold plus mononucleosome fragments using 171-256 bp.
+
+    Outputs include a shifted nucleosome-free BAM intended for downstream MACS2 BAMPE-style peak calling, BEDPE-like fragment tables, a fragment-length histogram, and a QC summary.
+  format: markdown
+id: ruiz_tn5_fragment_extractor
+inputs:
+- format:
+  - bam
+  help: null
+  label: Deduplicated coordinate-sorted BAM
+  multiple: false
+  name: bam
+  optional: false
+  type: data
+- area: false
+  help: null
+  label: Sample name
+  name: sample_name
+  optional: false
+  type: text
+  validators: []
+  value: null
+- help: null
+  label: Positive-strand Tn5 shift
+  max: null
+  min: null
+  name: pos_shift
+  optional: false
+  type: integer
+  validators: []
+  value: null
+- help: null
+  label: Negative-strand Tn5 shift
+  max: null
+  min: null
+  name: neg_shift
+  optional: false
+  type: integer
+  validators: []
+  value: null
+- help: null
+  label: Nucleosome-free minimum fragment size
+  max: null
+  min: null
+  name: nfr_min
+  optional: false
+  type: integer
+  validators: []
+  value: null
+- help: null
+  label: Nucleosome-free maximum fragment size, exclusive
+  max: null
+  min: null
+  name: nfr_max_exclusive
+  optional: false
+  type: integer
+  validators: []
+  value: null
+- help: null
+  label: Mononucleosome minimum fragment size
+  max: null
+  min: null
+  name: mono_min
+  optional: false
+  type: integer
+  validators: []
+  value: null
+- help: null
+  label: Mononucleosome maximum fragment size
+  max: null
+  min: null
+  name: mono_max
+  optional: false
+  type: integer
+  validators: []
+  value: null
+license: null
+name: Ruiz Tn5 fragment extractor
+outputs:
+- discover_datasets: null
+  format: bam
+  format_source: null
+  from_work_dir: nfr_shifted.bam
+  hidden: null
+  label: Nucleosome-free shifted BAM
+  metadata_source: null
+  name: nfr_bam
+  precreate_directory: false
+  type: data
+- discover_datasets: null
+  format: bed
+  format_source: null
+  from_work_dir: nfr_shifted.bedpe
+  hidden: null
+  label: Nucleosome-free shifted BEDPE-like fragments
+  metadata_source: null
+  name: nfr_bedpe
+  precreate_directory: false
+  type: data
+- discover_datasets: null
+  format: bed
+  format_source: null
+  from_work_dir: mono_shifted.bedpe
+  hidden: null
+  label: Mononucleosome shifted BEDPE-like fragments
+  metadata_source: null
+  name: mono_bedpe
+  precreate_directory: false
+  type: data
+- discover_datasets: null
+  format: tabular
+  format_source: null
+  from_work_dir: fragment_histogram.tsv
+  hidden: null
+  label: Fragment length histogram
+  metadata_source: null
+  name: histogram
+  precreate_directory: false
+  type: data
+- discover_datasets: null
+  format: tabular
+  format_source: null
+  from_work_dir: qc_summary.tsv
+  hidden: null
+  label: Fragment extraction QC summary
+  metadata_source: null
+  name: qc_summary
+  precreate_directory: false
+  type: data
+profile: null
+requirements: []
+shell_command: |
+  set -euo pipefail
+
+  cat > tn5_extract.awk <<'AWK'
+  BEGIN {
+    OFS = "\t"
+    reads_seen = pairs_seen = reads_skipped_unmapped = pairs_skipped_cross_chrom = nfr_pairs = mono_pairs = unpaired_buffer_left = 0
+    have = 0
+  }
+  function cigar_ref_len(c,   n,tmp,op,len) {
+    n = 0
+    while (match(c, /[0-9]+[MIDNSHP=XB]/)) {
+      tmp = substr(c, RSTART, RLENGTH)
+      op = substr(tmp, length(tmp), 1)
+      len = substr(tmp, 1, length(tmp)-1) + 0
+      if (index("MDN=X", op) > 0) n += len
+      c = substr(c, RSTART + RLENGTH)
+    }
+    return n
+  }
+  function is_rev(flag) { return int(flag / 16) % 2 }
+  function shifted_cut(flag, pos, cigar,   cut) {
+    if (is_rev(flag)) cut = pos - 1 + cigar_ref_len(cigar) + neg_shift
+    else cut = pos - 1 + pos_shift
+    if (cut < 0) cut = 0
+    return cut
+  }
+  function shifted_pos(flag, pos,   p) {
+    if (is_rev(flag)) p = pos + neg_shift
+    else p = pos + pos_shift
+    if (p < 1) p = 1
+    return p
+  }
+  function print_shifted_sam(line, newpos, matepos, tlen,   a,n,i,out) {
+    n = split(line, a, "\t")
+    a[4] = newpos
+    a[8] = matepos
+    a[9] = tlen
+    out = a[1]
+    for (i = 2; i <= n; i++) out = out OFS a[i]
+    print out > "nfr_shifted.sam"
+  }
+  function process_pair(line1, flag1, rname1, pos1, mapq1, cigar1, line2, flag2, rname2, pos2, mapq2, cigar2, q,   c1,c2,start,end,frag_len,score,strand1,strand2,bedline,sp1,sp2,tlen) {
+    pairs_seen++
+    if (rname1 != rname2) { pairs_skipped_cross_chrom++; return }
+    c1 = shifted_cut(flag1, pos1, cigar1)
+    c2 = shifted_cut(flag2, pos2, cigar2)
+    start = (c1 < c2 ? c1 : c2)
+    end = (c1 > c2 ? c1 : c2) + 1
+    frag_len = end - start
+    hist[frag_len]++
+    score = mapq1 + 0
+    if ((mapq2 + 0) < score) score = mapq2 + 0
+    strand1 = is_rev(flag1) ? "-" : "+"
+    strand2 = is_rev(flag2) ? "-" : "+"
+    bedline = rname1 OFS start OFS end OFS q OFS score OFS strand1 OFS strand2 OFS frag_len
+    if (frag_len >= nfr_min && frag_len < nfr_max_exclusive) {
+      nfr_pairs++
+      print bedline > "nfr_shifted.bedpe"
+      sp1 = shifted_pos(flag1, pos1)
+      sp2 = shifted_pos(flag2, pos2)
+      tlen = (sp1 <= sp2 ? frag_len : -frag_len)
+      print_shifted_sam(line1, sp1, sp2, tlen)
+      print_shifted_sam(line2, sp2, sp1, -tlen)
+    }
+    if (frag_len >= mono_min && frag_len <= mono_max) {
+      mono_pairs++
+      print bedline > "mono_shifted.bedpe"
+    }
+  }
+  /^@/ { print $0 > "nfr_shifted.sam"; next }
+  {
+    reads_seen++
+    q = $1; flag = $2 + 0; rname = $3; pos = $4 + 0; mapq = $5; cigar = $6
+    if (rname == "*" || cigar == "*") { reads_skipped_unmapped++; next }
+    if (!have) {
+      have = 1; pq = q; pline = $0; pflag = flag; prname = rname; ppos = pos; pmapq = mapq; pcigar = cigar; next
+    }
+    if (q == pq) {
+      process_pair(pline, pflag, prname, ppos, pmapq, pcigar, $0, flag, rname, pos, mapq, cigar, q)
+      have = 0
+    } else {
+      unpaired_buffer_left++
+      pq = q; pline = $0; pflag = flag; prname = rname; ppos = pos; pmapq = mapq; pcigar = cigar
+    }
+  }
+  END {
+    if (have) unpaired_buffer_left++
+    print "fragment_length", "pairs" > "fragment_histogram.tsv"
+    for (l in hist) print l, hist[l] > "fragment_histogram.unsorted.tsv"
+    print "sample", "metric", "value" > "qc_summary.tsv"
+    print sample, "reads_seen", reads_seen > "qc_summary.tsv"
+    print sample, "pairs_seen", pairs_seen > "qc_summary.tsv"
+    print sample, "reads_skipped_unmapped", reads_skipped_unmapped > "qc_summary.tsv"
+    print sample, "pairs_skipped_cross_chrom", pairs_skipped_cross_chrom > "qc_summary.tsv"
+    print sample, "nfr_pairs", nfr_pairs > "qc_summary.tsv"
+    print sample, "mono_pairs", mono_pairs > "qc_summary.tsv"
+    print sample, "unpaired_buffer_left", unpaired_buffer_left > "qc_summary.tsv"
+  }
+  AWK
+
+  touch nfr_shifted.bedpe mono_shifted.bedpe fragment_histogram.unsorted.tsv
+  samtools collate -u -O '$(inputs.bam.path)' collate_tmp | samtools view -h - | awk -v sample='$(inputs.sample_name)' -v pos_shift=$(inputs.pos_shift) -v neg_shift=$(inputs.neg_shift) -v nfr_min=$(inputs.nfr_min) -v nfr_max_exclusive=$(inputs.nfr_max_exclusive) -v mono_min=$(inputs.mono_min) -v mono_max=$(inputs.mono_max) -f tn5_extract.awk
+  LC_ALL=C sort -k1,1n fragment_histogram.unsorted.tsv >> fragment_histogram.tsv
+  samtools view -b nfr_shifted.sam | samtools sort -o nfr_shifted.bam
+  samtools index nfr_shifted.bam
+tests: null
+version: 0.1.3
+xrefs: null

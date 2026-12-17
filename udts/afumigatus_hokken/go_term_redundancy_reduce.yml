@@ -1,0 +1,335 @@
+citations: null
+class: GalaxyUserTool
+configfiles:
+- content: |
+    import csv
+    from collections import defaultdict, deque
+
+    GO_TERMS_IN = "$(inputs.go_terms_in.path)"
+    GO_OBO = "$(inputs.go_ontology_file.path)"
+    GO_ANNOTATION = "$(inputs.go_annotation_reference.path)"
+    SIM_THRESHOLD = $(inputs.similarity_threshold)
+    FREQ_CUTOFF = $(inputs.frequency_cutoff)
+    GO_ID_COL_FALLBACK = $(inputs.go_id_column)
+    PVALUE_COL_FALLBACK = $(inputs.pvalue_column)
+
+    OUT_PATH = "reduced_terms.tsv"
+
+    ID_HEADER_ALIASES = {"go", "go_id", "goid", "go term", "go term id", "term_id", "id"}
+    PVAL_HEADER_ALIASES = {"p_uncorrected", "pvalue", "p-value", "p_value", "raw_p", "p", "pval"}
+
+
+    def parse_obo(path):
+        parents = defaultdict(set)
+        current_id = None
+        in_term = False
+        obsolete = set()
+        with open(path) as fh:
+            for line in fh:
+                line = line.rstrip("\n")
+                if line == "[Term]":
+                    in_term = True
+                    current_id = None
+                    continue
+                if line.startswith("[") and line != "[Term]":
+                    in_term = False
+                    continue
+                if not in_term:
+                    continue
+                if line.startswith("id: "):
+                    current_id = line[4:].strip()
+                    parents.setdefault(current_id, set())
+                elif line.startswith("is_a: ") and current_id:
+                    target = line[6:].split("!")[0].strip()
+                    parents[current_id].add(target)
+                elif line.startswith("relationship: part_of ") and current_id:
+                    rest = line[len("relationship: part_of "):].split("!")[0].strip()
+                    parents[current_id].add(rest)
+                elif line.startswith("is_obsolete: true") and current_id:
+                    obsolete.add(current_id)
+        for term in obsolete:
+            parents.pop(term, None)
+        return parents
+
+
+    def ancestors_of(term, parents, cache):
+        if term in cache:
+            return cache[term]
+        seen = {term}
+        queue = deque([term])
+        while queue:
+            node = queue.popleft()
+            for p in parents.get(node, ()):
+                if p not in seen:
+                    seen.add(p)
+                    queue.append(p)
+        cache[term] = seen
+        return seen
+
+
+    def parse_annotation(path):
+        gene_to_terms = defaultdict(set)
+        with open(path) as fh:
+            for line in fh:
+                line = line.rstrip("\n")
+                if not line or line.startswith("!"):
+                    continue
+                fields = line.split("\t")
+                if len(fields) >= 15:
+                    gene = fields[1]
+                    go_id = fields[4]
+                elif len(fields) >= 2:
+                    gene, go_id = fields[0], fields[1]
+                else:
+                    continue
+                if go_id.startswith("GO:"):
+                    gene_to_terms[gene].add(go_id)
+        return gene_to_terms
+
+
+    def term_frequencies(gene_to_terms, parents):
+        cache = {}
+        term_genes = defaultdict(set)
+        for gene, terms in gene_to_terms.items():
+            propagated = set()
+            for t in terms:
+                propagated |= ancestors_of(t, parents, cache)
+            for t in propagated:
+                term_genes[t].add(gene)
+        total_genes = len(gene_to_terms) or 1
+        return {t: len(genes) / total_genes for t, genes in term_genes.items()}, cache
+
+
+    def load_terms(path):
+        with open(path, newline="") as fh:
+            rows = list(csv.reader(fh, delimiter="\t"))
+        if not rows:
+            return [], [], 0, 0
+        header = rows[0]
+        body = rows[1:]
+        id_col = None
+        p_col = None
+        for i, h in enumerate(header):
+            key = h.strip().lower()
+            if id_col is None and key in ID_HEADER_ALIASES:
+                id_col = i
+            if p_col is None and key in PVAL_HEADER_ALIASES:
+                p_col = i
+        if id_col is None:
+            id_col = GO_ID_COL_FALLBACK - 1
+        if p_col is None:
+            p_col = PVALUE_COL_FALLBACK - 1
+        return header, body, id_col, p_col
+
+
+    def main():
+        parents = parse_obo(GO_OBO)
+        gene_to_terms = parse_annotation(GO_ANNOTATION)
+        freq, cache = term_frequencies(gene_to_terms, parents)
+        header, body, id_col, p_col = load_terms(GO_TERMS_IN)
+
+        candidates = []
+        for row in body:
+            if id_col >= len(row):
+                continue
+            term_id = row[id_col].strip()
+            if not term_id.startswith("GO:"):
+                continue
+            if freq.get(term_id, 0.0) > FREQ_CUTOFF:
+                continue
+            try:
+                pvalue = float(row[p_col]) if p_col < len(row) else 1.0
+            except ValueError:
+                pvalue = 1.0
+            candidates.append((pvalue, term_id, row))
+
+        candidates.sort(key=lambda x: x[0])
+
+        rep_rows = []
+        rep_ancestor_sets = []
+        for pvalue, term_id, row in candidates:
+            term_anc = ancestors_of(term_id, parents, cache)
+            redundant = False
+            for rep_anc in rep_ancestor_sets:
+                union = term_anc | rep_anc
+                if not union:
+                    continue
+                sim = len(term_anc & rep_anc) / len(union)
+                if sim > SIM_THRESHOLD:
+                    redundant = True
+                    break
+            if not redundant:
+                rep_rows.append(row)
+                rep_ancestor_sets.append(term_anc)
+
+        with open(OUT_PATH, "w", newline="") as out:
+            writer = csv.writer(out, delimiter="\t")
+            if header:
+                writer.writerow(header)
+            for row in rep_rows:
+                writer.writerow(row)
+
+
+    if __name__ == "__main__":
+        main()
+  eval_engine: ecmascript
+  filename: reduce_go_terms.py
+  name: null
+container: python:3.11-slim
+description: REVIGO-style reduction of a GO-term enrichment result table by GO-graph semantic-similarity clustering and reference-corpus
+  frequency filtering
+edam_operations: null
+edam_topics: null
+help:
+  content: |
+    Authored as a Galaxy user-defined tool because no REVIGO-equivalent
+    wrapper exists anywhere in the Tool Shed (confirmed by real discovery:
+    `gxwf tool-search` / `repo-search` against "REVIGO", "GO term reduce",
+    "semantic similarity GO", "GO term redundancy", "simplify GO
+    enrichment", "GO slim", "GO term clustering", "rrvgo", and related
+    terms). The only Tool Shed hit mentioning REVIGO by name
+    (`caleb-easterly/prepare_revigo`, tool_id `revigo-data-prep`) only cuts
+    columns from a table and tags it with a "revigo" datatype for upload to
+    the external REVIGO web service -- it performs no similarity
+    computation itself. `iuc/goslimmer` was also inspected and ruled out:
+    it remaps gene-to-GO annotations onto a fixed, pre-curated GOSlim
+    ontology, which is a different mechanism (annotation remapping against
+    a curated subset) from REVIGO's per-run semantic-similarity clustering
+    of a specific enrichment result, and its input shape (an annotation
+    file, not an enrichment-result table with p-values) does not match
+    this step's contract.
+
+    **This tool is a documented, simplified re-implementation, not a
+    port of REVIGO's own algorithm.** Real REVIGO computes term-term
+    semantic similarity from precomputed information content (SimRel /
+    Resnik measures) derived from a full reference GO-annotation corpus.
+    This tool instead:
+
+    1. Parses the supplied GO OBO file into a child-to-parent graph
+       (`is_a` and `part_of` edges) and computes each term's full
+       ancestor set.
+    2. Parses the supplied gene-to-GO annotation file (GAF, or a simple
+       2-column gene/GO table) and, by propagating each gene's direct
+       annotations to all ancestor terms, computes each GO term's
+       **corpus frequency** -- the fraction of annotated genes in the
+       reference set associated with that term or any of its
+       descendants. This mirrors REVIGO's own "% of database" frequency
+       filter.
+    3. Drops any enrichment-result term whose corpus frequency exceeds
+       the `frequency_cutoff` parameter (too general / over-represented
+       in the reference corpus -- REVIGO's own large-term filter).
+    4. Computes pairwise semantic similarity between remaining terms as
+       the **Jaccard index of their ancestor sets**
+       (`|A ∩ B| / |A ∪ B|`) -- a standard, well-defined graph-based GO
+       semantic-similarity measure, used here as an honest simplified
+       substitute for REVIGO's SimRel/Resnik measure (which needs
+       corpus-wide information-content statistics beyond what a single
+       workflow run's inputs supply).
+    5. Greedily walks the remaining terms from most to least significant
+       (ascending p-value) and keeps a term as a cluster representative
+       only if its similarity to every previously accepted representative
+       is at or below `similarity_threshold`; otherwise the term is
+       treated as redundant with an already-kept, more significant term
+       and dropped.
+
+    **Assumptions carried from the rest of this draft, not independently
+    re-verified here:** the enrichment-result table's GO-term-id and
+    p-value columns are located by matching common header names (case
+    insensitive); if no header match is found, the `go_id_column` /
+    `pvalue_column` integer parameters (1-based) are used as a
+    positional fallback. The GO ontology file is assumed to be OBO
+    plain-text format (as already assumed by the upstream
+    `go_enrichment` step for the same `go_ontology_file` workflow
+    input). The annotation file is assumed to be either full 15+ column
+    GAF (gene id in column 2, GO id in column 5) or a simple two-column
+    gene/GO-id table, matching the same assumption already carried by
+    `go_enrichment`'s `go_annotation_reference` input.
+  format: markdown
+id: go_term_redundancy_reduce
+inputs:
+- format:
+  - tabular
+  help: A single-domain GO-enrichment result table (e.g. goenrichment's bp_result), with a header row, a GO term id column,
+    and a p-value column.
+  label: GO enrichment result table
+  multiple: false
+  name: go_terms_in
+  optional: false
+  type: data
+- format:
+  - obo
+  - txt
+  - data
+  help: The same GO DAG (OBO plain text, e.g. go-basic.obo) already supplied to go_enrichment as its `go` input -- reused
+    here to compute term ancestor sets for semantic similarity and frequency propagation.
+  label: GO ontology structure file (OBO)
+  multiple: false
+  name: go_ontology_file
+  optional: false
+  type: data
+- format:
+  - tabular
+  help: The same gene-to-GO-term annotation mapping (GAF, BLAST2GO, or a simple two-column table) already supplied to go_enrichment
+    as its `annotation` input -- reused here to compute each GO term's corpus (reference-genome) frequency.
+  label: Gene-to-GO annotation reference
+  multiple: false
+  name: go_annotation_reference
+  optional: false
+  type: data
+- help: 'Terms whose ancestor-set Jaccard similarity to an already-kept, more significant term exceeds this threshold are
+    treated as redundant and dropped. Source-specified default: 0.5.'
+  label: Semantic similarity threshold
+  max: null
+  min: null
+  name: similarity_threshold
+  optional: false
+  type: float
+  validators: []
+  value: 0.5
+- help: 'GO terms annotated (directly or via ancestor propagation) to more than this fraction of genes in the reference annotation
+    file are dropped as overly general. Source-specified default: 0.3 (30%).'
+  label: Corpus frequency cutoff
+  max: null
+  min: null
+  name: frequency_cutoff
+  optional: false
+  type: float
+  validators: []
+  value: 0.3
+- help: Used only if no column in the header row is recognized as a GO-term-id column by name.
+  label: GO term ID column (1-based, fallback only)
+  max: null
+  min: null
+  name: go_id_column
+  optional: false
+  type: integer
+  validators: []
+  value: 1
+- help: Used only if no column in the header row is recognized as a p-value column by name.
+  label: P-value column (1-based, fallback only)
+  max: null
+  min: null
+  name: pvalue_column
+  optional: false
+  type: integer
+  validators: []
+  value: 7
+license: null
+name: GO Term Redundancy Reducer
+outputs:
+- discover_datasets: null
+  format: tabular
+  format_source: null
+  from_work_dir: reduced_terms.tsv
+  hidden: null
+  label: Non-redundant GO terms (semantic-similarity-reduced)
+  metadata_source: null
+  name: reduced_terms
+  precreate_directory: false
+  type: data
+profile: null
+requirements: []
+shell_command: python reduce_go_terms.py
+tests: null
+version: 1.0.0
+xrefs: null

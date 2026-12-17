@@ -1,0 +1,102 @@
+citations: null
+class: GalaxyUserTool
+configfiles: null
+container: quay.io/biocontainers/macs2:2.1.2--py27r351_0
+description: Run MACS2 2.1.2 with Ruiz ATAC-seq BAMPE parameters.
+edam_operations: null
+edam_topics: null
+help:
+  content: |-
+    Runs MACS2 2.1.2 on a BAMPE treatment BAM using the Ruiz et al. ATAC-seq peak-calling parameters: `-f BAMPE -g 273109044 -q 0.01 -B --keep-dup all --nomodel --nolambda`.
+
+    Inputs: one deduplicated nucleosome-free BAM. Outputs: narrowPeak BED, MACS2 peaks XLS, treatment/control bedGraphs, and a run log containing `macs2 --version` and command output.
+
+    This tool is intended to test exact MACS2 version behavior against the Ruiz processed THS workbook.
+  format: markdown
+id: ruiz_macs2_212_callpeak
+inputs:
+- format:
+  - bam
+  help: null
+  label: Deduplicated <130 bp NFR BAM
+  multiple: false
+  name: treatment_bam
+  optional: false
+  type: data
+license: null
+name: Ruiz MACS2 2.1.2 callpeak
+outputs:
+- discover_datasets: null
+  format: bed
+  format_source: null
+  from_work_dir: narrow_peaks.bed
+  hidden: null
+  label: MACS2 2.1.2 narrowPeak
+  metadata_source: null
+  name: narrow_peaks
+  precreate_directory: false
+  type: data
+- discover_datasets: null
+  format: tabular
+  format_source: null
+  from_work_dir: peaks.xls
+  hidden: null
+  label: MACS2 2.1.2 peaks XLS
+  metadata_source: null
+  name: peaks_xls
+  precreate_directory: false
+  type: data
+- discover_datasets: null
+  format: bedgraph
+  format_source: null
+  from_work_dir: treat_pileup.bedgraph
+  hidden: null
+  label: MACS2 2.1.2 treatment pileup bedGraph
+  metadata_source: null
+  name: treat_pileup
+  precreate_directory: false
+  type: data
+- discover_datasets: null
+  format: bedgraph
+  format_source: null
+  from_work_dir: control_lambda.bedgraph
+  hidden: null
+  label: MACS2 2.1.2 control lambda bedGraph
+  metadata_source: null
+  name: control_lambda
+  precreate_directory: false
+  type: data
+- discover_datasets: null
+  format: txt
+  format_source: null
+  from_work_dir: run_log.txt
+  hidden: null
+  label: MACS2 2.1.2 run log
+  metadata_source: null
+  name: run_log
+  precreate_directory: false
+  type: data
+profile: null
+requirements: []
+shell_command: |
+  set -euo pipefail
+  macs2 --version > macs2_version.txt
+  macs2 callpeak \
+    -t '$(inputs.treatment_bam.path)' \
+    -n ruiz_macs2_212 \
+    -f BAMPE \
+    -g 273109044 \
+    -q 0.01 \
+    -B \
+    --keep-dup all \
+    --nomodel \
+    --nolambda \
+    > macs2_stdout.txt 2> macs2_stderr.txt
+  cp ruiz_macs2_212_peaks.narrowPeak narrow_peaks.bed
+  cp ruiz_macs2_212_peaks.xls peaks.xls
+  cp ruiz_macs2_212_treat_pileup.bdg treat_pileup.bedgraph
+  cp ruiz_macs2_212_control_lambda.bdg control_lambda.bedgraph
+  cat macs2_version.txt macs2_stdout.txt macs2_stderr.txt > run_log.txt
+tests: null
+version: 0.1.0
+xrefs: null

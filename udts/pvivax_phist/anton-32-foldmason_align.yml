@@ -1,0 +1,68 @@
+class: GalaxyUserTool
+id: anton-32-foldmason_align
+name: FoldMason Structural MSA (32 Core CPU, ProstT5-enabled direct entrypoint)
+version: 1.0.3
+description: Run FoldMason easy-msa with ProstT5-derived 3Di states on CPU using a ProstT5-enabled FoldMason container; direct
+  upstream entrypoint path.
+container: quay.io/nekrut/foldmason-prostt5:4.dd3c235-cpu
+shell_command: |
+  set -euo pipefail
+  threads="$(inputs.threads)"
+  mkdir -p prostt5_weights tmp
+  cp "$(inputs.prostt5_model.path)" prostt5_weights/prostt5-f16.gguf
+  FM="/usr/local/bin/entrypoint"
+
+  echo "FoldMason executable: /usr/local/bin/entrypoint" > foldmason.log
+  echo "Available FoldMason binaries:" >> foldmason.log
+  ls -lh /usr/local/bin/*foldmason* /usr/local/bin/entrypoint >> foldmason.log 2>&1 || true
+  echo "FoldMason version:" >> foldmason.log
+  /usr/local/bin/entrypoint version >> foldmason.log 2>&1 || true
+  echo "Threads: $threads" >> foldmason.log
+  echo "GPU flag: omitted" >> foldmason.log
+  echo "Report mode: 0" >> foldmason.log
+
+  /usr/local/bin/entrypoint easy-msa \
+    "$(inputs.seqs.path)" \
+    FS001_gpu_branch_cpu \
+    tmp \
+    --prostt5-model prostt5_weights \
+    --threads "$threads" \
+    --report-mode 0 >> foldmason.log 2>&1
+
+  ls -lh FS001_gpu_branch_cpu* >> foldmason.log 2>&1
+inputs:
+- name: seqs
+  label: Protein FASTA to align
+  type: data
+- name: prostt5_model
+  label: ProstT5 GGUF model file
+  type: data
+- name: threads
+  label: Threads
+  type: integer
+  value: 32
+outputs:
+- name: aa_msa
+  label: FoldMason AA alignment
+  type: data
+  format: fasta
+  from_work_dir: FS001_gpu_branch_cpu_aa.fa
+- name: di_msa
+  label: FoldMason 3Di alignment
+  type: data
+  format: fasta
+  from_work_dir: FS001_gpu_branch_cpu_3di.fa
+- name: tree
+  label: FoldMason guide tree
+  type: data
+  format: newick
+  from_work_dir: FS001_gpu_branch_cpu.nw
+- name: log
+  label: FoldMason alignment log
+  type: data
+  format: txt
+  from_work_dir: foldmason.log
+help:
+  format: markdown
+  content: 'Runs `/usr/local/bin/entrypoint easy-msa` with a supplied ProstT5 GGUF model on the 32-core CPU destination. No
+    `--gpu` flag is passed. Container: `quay.io/nekrut/foldmason-prostt5:4.dd3c235-cpu`.'

@@ -1,0 +1,176 @@
+citations: null
+class: GalaxyUserTool
+configfiles: null
+container: python:3.11-slim
+description: Label peaks shared between two infections with the either_frac near-containment rule
+edam_operations: null
+edam_topics: null
+help:
+  content: |
+    Labels peaks as *shared between infection 1 and infection 2* using the `either_frac` near-containment rule, as used in the reproduction of Ruiz et al. 2021 (NAR Genomics & Bioinformatics) *Anopheles gambiae* ATAC-seq.
+
+    **The rule.** For every peak `a` in infection 1, every peak `b` in infection 2 on the same chromosome is examined. The overlap is the intersection length `ov = min(a.end, b.end) - max(a.start, b.start)`, counted only when `ov > 0`. The *either fraction* for that pair is `max(ov / len(a), ov / len(b))` -- i.e. the rule passes if the overlap covers the threshold share of **either** peak's own length, so a short peak fully contained in a long one qualifies. A peak's score is the **maximum** either-fraction over all peaks it overlaps (best hit wins; overlaps are not summed and there is no other tie-breaking -- every overlapping partner is examined and only the best score is kept). A peak is emitted as shared when that score is `>= either_frac`. The test is run in both directions independently, so each input dataset gets its own shared subset; a peak in one dataset may be shared while several of its partners in the other dataset are not.
+
+    Output BEDs are 4-column: `chrom`, `start`, `end`, `name`, in the input file's original order, with the original coordinates and peak names unchanged.
+
+    **The 0.851 default is a FITTED parameter, not the paper's method.** It is the argmin of a 251-point grid search (0.700-0.950, step 0.001) scored against Ruiz et al.'s own published region totals (43,010 midgut / 68,576 salivary gland; per-sample targets 22,556 / 20,454 / 35,208 / 33,368). The paper does **not** state this rule: it states a 51% reciprocal-overlap rule, which on the same MACS2 2.1.2 peak calls yields only 9,448 midgut / 19,502 salivary-gland regions. Because 0.851 was tuned to reproduce the paper's totals, the resulting agreement with those totals is **not independent evidence** that the reconstruction matches the paper's actual procedure. Change `either_frac` to 0.51 (with the caveat that this tool's rule is "either", not "reciprocal") or to any other value to explore sensitivity; the threshold is deliberately exposed rather than hard-coded.
+  format: markdown
+id: ruiz_either_frac_shared_peaks
+inputs:
+- format:
+  - bed
+  help: null
+  label: Infection 1 narrowPeak/BED
+  multiple: false
+  name: peaks_i1
+  optional: false
+  type: data
+- format:
+  - bed
+  help: null
+  label: Infection 2 narrowPeak/BED
+  multiple: false
+  name: peaks_i2
+  optional: false
+  type: data
+- help: null
+  label: Minimum either-direction overlap fraction (fitted default 0.851)
+  max: null
+  min: null
+  name: either_frac
+  optional: false
+  type: float
+  validators: []
+  value: 0.851
+license: null
+name: Ruiz either_frac shared peak labeller
+outputs:
+- discover_datasets: null
+  format: bed
+  format_source: null
+  from_work_dir: shared_i1.bed
+  hidden: null
+  label: Infection 1 peaks shared with infection 2
+  metadata_source: null
+  name: shared_i1
+  precreate_directory: false
+  type: data
+- discover_datasets: null
+  format: bed
+  format_source: null
+  from_work_dir: shared_i2.bed
+  hidden: null
+  label: Infection 2 peaks shared with infection 1
+  metadata_source: null
+  name: shared_i2
+  precreate_directory: false
+  type: data
+- discover_datasets: null
+  format: tabular
+  format_source: null
+  from_work_dir: shared_peaks_summary.tsv
+  hidden: null
+  label: either_frac shared-peak count summary
+  metadata_source: null
+  name: summary
+  precreate_directory: false
+  type: data
+profile: null
+requirements: []
+shell_command: |
+  set -euo pipefail
+
+  cat > either_frac_shared_peaks.py <<'PYEOF'
+  import sys
+  from collections import defaultdict
+
+  peaks_i1_path, peaks_i2_path, thr_raw = sys.argv[1], sys.argv[2], sys.argv[3]
+  thr = float(thr_raw)
+
+
+  def read_bed(path):
+      rows = []
+      with open(path) as fh:
+          for line in fh:
+              if not line.strip():
+                  continue
+              if line.startswith("#") or line.startswith("track") or line.startswith("browser"):
+                  continue
+              p = line.rstrip("\n").split("\t")
+              start = int(float(p[1]))
+              end = int(float(p[2]))
+              name = p[3] if len(p) > 3 else ""
+              rows.append((p[0], start, end, end - start, name))
+      return rows
+
+
+  def index_by_chrom(rows):
+      by = defaultdict(list)
+      for chrom, start, end, length, _name in rows:
+          by[chrom].append((start, end, length))
+      for chrom in by:
+          by[chrom].sort()
+      return by
+
+
+  def best_either_frac(query_rows, target_rows):
+      """For each query peak, the best 'either fraction' against any overlapping
+      target peak: max over overlaps of max(ov/len(query), ov/len(target))."""
+      by = index_by_chrom(target_rows)
+      vals = []
+      for chrom, start, end, length, _name in query_rows:
+          best = 0.0
+          for tstart, tend, tlength in by.get(chrom, ()):
+              if tstart >= end:
+                  break
+              if tend <= start:
+                  continue
+              ov = min(end, tend) - max(start, tstart)
+              if ov > 0:
+                  if length > 0 and ov / length > best:
+                      best = ov / length
+                  if tlength > 0 and ov / tlength > best:
+                      best = ov / tlength
+          vals.append(best)
+      return vals
+
+
+  i1 = read_bed(peaks_i1_path)
+  i2 = read_bed(peaks_i2_path)
+
+  frac_i1 = best_either_frac(i1, i2)
+  frac_i2 = best_either_frac(i2, i1)
+
+  summary_rows = []
+  for label, rows, fracs, out_path in (
+      ("infection_1", i1, frac_i1, "shared_i1.bed"),
+      ("infection_2", i2, frac_i2, "shared_i2.bed"),
+  ):
+      kept = 0
+      with open(out_path, "w") as out:
+          for (chrom, start, end, _length, name), value in zip(rows, fracs):
+              if value >= thr:
+                  kept += 1
+                  out.write("%s\t%d\t%d\t%s\n" % (chrom, start, end, name))
+      total = len(rows)
+      pct = round(100.0 * kept / total, 4) if total else 0.0
+      summary_rows.append((label, total, kept, total - kept, pct))
+
+  with open("shared_peaks_summary.tsv", "w") as out:
+      out.write("dataset\teither_frac_threshold\tinput_peaks\tshared_peaks\tnot_shared_peaks\tpct_shared\n")
+      for label, total, kept, dropped, pct in summary_rows:
+          out.write("%s\t%s\t%d\t%d\t%d\t%s\n" % (label, repr(thr), total, kept, dropped, pct))
+      out.write("both\t%s\t%d\t%d\t%d\t%s\n" % (
+          repr(thr),
+          summary_rows[0][1] + summary_rows[1][1],
+          summary_rows[0][2] + summary_rows[1][2],
+          summary_rows[0][3] + summary_rows[1][3],
+          round(100.0 * (summary_rows[0][2] + summary_rows[1][2]) / (summary_rows[0][1] + summary_rows[1][1]), 4)
+          if (summary_rows[0][1] + summary_rows[1][1]) else 0.0,
+      ))
+  PYEOF
+
+  python3 either_frac_shared_peaks.py '$(inputs.peaks_i1.path)' '$(inputs.peaks_i2.path)' '$(inputs.either_frac)'
+tests: null
+version: 0.1.0
+xrefs: null

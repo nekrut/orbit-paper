@@ -1,0 +1,173 @@
+class: GalaxyUserTool
+id: anton-1-microsynteny_filter
+name: Microsynteny Orthology Filter (1 Core)
+version: 1.0.0
+description: Score FS_001 RBH pairs by flanking-neighbor conservation against a housekeeping RBH backbone.
+container: quay.io/biocontainers/python:3.12.12
+shell_command: |
+  set -euo pipefail
+  python - <<'PYEOF'
+  from pathlib import Path
+  import csv, re
+  radius = int("$(inputs.radius)")
+
+  def fasta_records(path):
+      sid=None; header=None
+      with open(path) as f:
+          for line in f:
+              if line.startswith('>'):
+                  header=line[1:].rstrip('\n')
+                  sid=header.split()[0]
+                  yield sid, header
+
+  def parse_coords(path):
+      rows=[]
+      for sid, header in fasta_records(path):
+          m=re.search(r'location=([^\s|]+):(\d+)-(\d+)\(([+-])\)', header)
+          if not m:
+              m=re.search(r'location=([^\s|]+):(\d+)-(\d+)', header)
+          if not m:
+              continue
+          chrom=m.group(1); start=int(m.group(2)); end=int(m.group(3))
+          rows.append({'id':sid,'chrom':chrom,'start':start,'end':end})
+      rows.sort(key=lambda r:(r['chrom'], r['start'], r['end'], r['id']))
+      return rows
+
+  def read_tsv_dicts(path):
+      with open(path) as f:
+          return list(csv.DictReader(f, delimiter='\t'))
+
+  def write_tsv(path, rows, fields):
+      with open(path,'w',newline='') as f:
+          w=csv.DictWriter(f, delimiter='\t', fieldnames=fields, lineterminator='\n')
+          w.writeheader()
+          for r in rows:
+              w.writerow({k:r.get(k,'') for k in fields})
+
+  def neighbors(rows, gene_id, radius):
+      idx=None
+      for i,r in enumerate(rows):
+          if r['id']==gene_id:
+              idx=i; break
+      if idx is None:
+          return {'up':[], 'down':[]}
+      chrom=rows[idx]['chrom']
+      up=[]; j=idx-1
+      while j>=0 and rows[j]['chrom']==chrom and len(up)<radius:
+          up.append(rows[j]['id']); j-=1
+      up=list(reversed(up))
+      down=[]; j=idx+1
+      while j<len(rows) and rows[j]['chrom']==chrom and len(down)<radius:
+          down.append(rows[j]['id']); j+=1
+      return {'up':up, 'down':down}
+
+  hk=read_tsv_dicts("$(inputs.housekeeping_rbh.path)")
+  hk_pairs=set()
+  for r in hk:
+      a=r.get('query') or r.get('0')
+      b=r.get('target') or r.get('1')
+      if a and b:
+          hk_pairs.add((a,b)); hk_pairs.add((b,a))
+
+  rbh=read_tsv_dicts("$(inputs.fs001_rbh.path)")
+  w1_coords=parse_coords("$(inputs.pvw1_proteins.path)")
+  pam_coords=parse_coords("$(inputs.pvpam_proteins.path)")
+
+  flank_rows=[]; score_rows=[]; combined=[]
+  for r in rbh:
+      w1=r['query']; pam=r['target']
+      w1n=neighbors(w1_coords,w1,radius); pamn=neighbors(pam_coords,pam,radius)
+      w1_flanks=w1n['up']+w1n['down']; pam_flanks=pamn['up']+pamn['down']
+      matched=[]; used_p=set()
+      for wn in w1_flanks:
+          for pn in pam_flanks:
+              if pn in used_p: continue
+              if (wn,pn) in hk_pairs:
+                  matched.append(f'{wn}:{pn}')
+                  used_p.add(pn)
+                  break
+      score=len(matched)
+      pident=float(r['pident'])
+      conf='low'
+      if score >= 2:
+          conf='medium'
+      if score >= 3 and pident >= 50:
+          conf='high'
+      flank_rows.append({
+          'PvW1':w1,'PvPAM':pam,
+          'W1_up2': w1n['up'][0] if len(w1n['up'])>1 else '',
+          'W1_up1': w1n['up'][-1] if len(w1n['up'])>0 else '',
+          'W1_down1': w1n['down'][0] if len(w1n['down'])>0 else '',
+          'W1_down2': w1n['down'][1] if len(w1n['down'])>1 else '',
+          'PAM_up2': pamn['up'][0] if len(pamn['up'])>1 else '',
+          'PAM_up1': pamn['up'][-1] if len(pamn['up'])>0 else '',
+          'PAM_down1': pamn['down'][0] if len(pamn['down'])>0 else '',
+          'PAM_down2': pamn['down'][1] if len(pamn['down'])>1 else ''})
+      score_rows.append({'PvW1':w1,'PvPAM':pam,'synteny_score':score,'matched_pairs':','.join(matched)})
+      combined.append({'PvW1':w1,'PvPAM':pam,'pident':r['pident'],'qcov':r.get('qcov',''),'tcov':r.get('tcov',''),'evalue':r.get('evalue',''),'bits':r.get('bits',''),'synteny_score':score,'in_tree':'False','sister_leaves':'False','confidence':conf})
+
+  write_tsv('flanking.tsv', flank_rows, ['PvW1','PvPAM','W1_up2','W1_up1','W1_down1','W1_down2','PAM_up2','PAM_up1','PAM_down1','PAM_down2'])
+  write_tsv('synteny_scores.tsv', score_rows, ['PvW1','PvPAM','synteny_score','matched_pairs'])
+  write_tsv('orthologs_combined.tsv', combined, ['PvW1','PvPAM','pident','qcov','tcov','evalue','bits','synteny_score','in_tree','sister_leaves','confidence'])
+  write_tsv('orthologs_high_confidence.tsv', [r for r in combined if r['confidence']=='high'], ['PvW1','PvPAM','pident','qcov','tcov','evalue','bits','synteny_score','in_tree','sister_leaves','confidence'])
+
+  from collections import Counter
+  cc=Counter(r['confidence'] for r in combined)
+  sc=Counter(r['synteny_score'] for r in score_rows)
+  with open('microsynteny_report.tsv','w') as out:
+      out.write('metric\tcount\n')
+      out.write(f'fs001_rbh_pairs\t{len(rbh)}\n')
+      out.write(f'housekeeping_rbh_pairs\t{len(hk)//1}\n')
+      out.write(f'confidence_high\t{cc.get("high",0)}\n')
+      out.write(f'confidence_medium\t{cc.get("medium",0)}\n')
+      out.write(f'confidence_low\t{cc.get("low",0)}\n')
+      for k in sorted(sc):
+          out.write(f'synteny_score_{k}\t{sc[k]}\n')
+  PYEOF
+inputs:
+- name: fs001_rbh
+  label: FS_001 RBH TSV
+  type: data
+- name: housekeeping_rbh
+  label: Housekeeping RBH TSV
+  type: data
+- name: pvw1_proteins
+  label: PvW1 protein FASTA
+  type: data
+- name: pvpam_proteins
+  label: PvPAM protein FASTA
+  type: data
+- name: radius
+  label: Flanking radius
+  type: integer
+  value: 2
+outputs:
+- name: flanking
+  label: RBH flanking-neighbor table
+  type: data
+  format: tabular
+  from_work_dir: flanking.tsv
+- name: synteny_scores
+  label: Microsynteny scores
+  type: data
+  format: tabular
+  from_work_dir: synteny_scores.tsv
+- name: orthologs_combined
+  label: Ortholog candidates with confidence
+  type: data
+  format: tabular
+  from_work_dir: orthologs_combined.tsv
+- name: orthologs_high
+  label: High-confidence ortholog candidates
+  type: data
+  format: tabular
+  from_work_dir: orthologs_high_confidence.tsv
+- name: report
+  label: Microsynteny report
+  type: data
+  format: tabular
+  from_work_dir: microsynteny_report.tsv
+help:
+  format: markdown
+  content: Computes synteny score as the number of ±2 flanking neighbor pairs supported by the non-VIR housekeeping RBH backbone.
+    High = synteny >=3 and pident >=50; medium = synteny >=2; low otherwise.

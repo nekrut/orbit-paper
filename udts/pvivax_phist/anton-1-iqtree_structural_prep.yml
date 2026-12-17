@@ -1,0 +1,128 @@
+class: GalaxyUserTool
+id: anton-1-iqtree_structural_prep
+name: IQ-TREE Structural Alignment Prep (1 Core)
+version: 1.0.0
+description: Trim FoldMason AA and 3Di alignments at occupancy threshold, concatenate them, and emit IQ-TREE partition file.
+container: quay.io/biocontainers/python:3.12.12
+shell_command: |
+  set -euo pipefail
+  python - <<'PYEOF'
+  from pathlib import Path
+
+  gt = float("$(inputs.gap_threshold)")
+
+  def read_fasta(path):
+      seqs={}; order=[]; cur=None
+      with open(path) as f:
+          for line in f:
+              line=line.rstrip('\n')
+              if not line:
+                  continue
+              if line.startswith('>'):
+                  cur=line[1:].split()[0]
+                  if cur not in seqs:
+                      order.append(cur); seqs[cur]=[]
+              else:
+                  seqs[cur].append(line.strip())
+      seqs={k:''.join(v) for k,v in seqs.items()}
+      return order, seqs
+
+  def write_fasta(path, order, seqs):
+      with open(path,'w') as out:
+          for k in order:
+              out.write('>'+k+'\n')
+              s=seqs[k]
+              for i in range(0,len(s),80):
+                  out.write(s[i:i+80]+'\n')
+
+  def trim_by_occupancy(order, seqs, gt):
+      if not order:
+          return {}, []
+      L=len(seqs[order[0]])
+      bad=[k for k in order if len(seqs[k]) != L]
+      if bad:
+          raise SystemExit('non-uniform alignment length: ' + ','.join(bad[:5]))
+      keep=[]
+      n=len(order)
+      for i in range(L):
+          occ=sum(1 for k in order if seqs[k][i] not in '-?.')/n
+          if occ >= gt:
+              keep.append(i)
+      trimmed={k:''.join(seqs[k][i] for i in keep) for k in order}
+      return trimmed, keep
+
+  aa_order, aa = read_fasta("$(inputs.aa_alignment.path)")
+  td_order, td = read_fasta("$(inputs.threedi_alignment.path)")
+  if set(aa_order) != set(td_order):
+      missing_td=sorted(set(aa_order)-set(td_order))[:10]
+      missing_aa=sorted(set(td_order)-set(aa_order))[:10]
+      raise SystemExit('AA and 3Di ID sets differ; missing_td=' + ','.join(missing_td) + '; missing_aa=' + ','.join(missing_aa))
+  order=sorted(aa_order)
+  aa_trim, aa_keep = trim_by_occupancy(order, aa, gt)
+  td_trim, td_keep = trim_by_occupancy(order, td, gt)
+  write_fasta('fs001_aa_trimmed.fa', order, aa_trim)
+  write_fasta('fs001_3di_trimmed.fa', order, td_trim)
+  combined={k:aa_trim[k]+td_trim[k] for k in order}
+  write_fasta('fs001_combined.fa', order, combined)
+  aa_len=len(aa_trim[order[0]]) if order else 0
+  td_len=len(td_trim[order[0]]) if order else 0
+  with open('fs001_partition.nex','w') as out:
+      out.write('#nexus\n')
+      out.write('begin sets;\n')
+      out.write('    charset part1 = 1-' + str(aa_len) + ';\n')
+      out.write('    charset part2 = ' + str(aa_len + 1) + '-' + str(aa_len + td_len) + ';\n')
+      out.write('    charpartition mine = VT+F+R6:part1, 3DI+G:part2;\n')
+      out.write('end;\n')
+  with open('iqtree_prep_report.tsv','w') as out:
+      out.write('metric\tvalue\n')
+      out.write('sequence_count\t' + str(len(order)) + '\n')
+      out.write('aa_input_columns\t' + str(len(aa[order[0]]) if order else 0) + '\n')
+      out.write('threedi_input_columns\t' + str(len(td[order[0]]) if order else 0) + '\n')
+      out.write('gap_threshold\t' + str(gt) + '\n')
+      out.write('aa_trimmed_columns\t' + str(aa_len) + '\n')
+      out.write('threedi_trimmed_columns\t' + str(td_len) + '\n')
+      out.write('combined_columns\t' + str(aa_len + td_len) + '\n')
+      out.write('id_order\tsorted_by_sequence_id\n')
+  PYEOF
+inputs:
+- name: aa_alignment
+  label: FoldMason AA alignment
+  type: data
+- name: threedi_alignment
+  label: FoldMason 3Di alignment
+  type: data
+- name: gap_threshold
+  label: Minimum non-gap occupancy per column
+  type: float
+  value: 0.65
+outputs:
+- name: aa_trimmed
+  label: FS001 AA alignment trimmed
+  type: data
+  format: fasta
+  from_work_dir: fs001_aa_trimmed.fa
+- name: threedi_trimmed
+  label: FS001 3Di alignment trimmed
+  type: data
+  format: fasta
+  from_work_dir: fs001_3di_trimmed.fa
+- name: combined
+  label: FS001 AA+3Di concatenated alignment
+  type: data
+  format: fasta
+  from_work_dir: fs001_combined.fa
+- name: partition
+  label: FS001 IQ-TREE partition file
+  type: data
+  format: nex
+  from_work_dir: fs001_partition.nex
+- name: report
+  label: IQ-TREE prep report
+  type: data
+  format: tabular
+  from_work_dir: iqtree_prep_report.tsv
+help:
+  format: markdown
+  content: 'Implements the local Step 9 preprocessing: trim columns with >=65% non-gap occupancy separately for AA and 3Di
+    FoldMason alignments, concatenate in sorted sequence-ID order, and create a NEXUS partition with VT+F+R6 for AA and 3DI+G
+    for 3Di.'

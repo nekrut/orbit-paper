@@ -1,0 +1,276 @@
+class: GalaxyUserTool
+id: anton-1-spatial_analysis
+name: PIR/VIR Spatial Analysis Local Main-Contig Rule (1 Core)
+version: 1.0.2
+description: Spatial analysis using verified PIR/VIR IDs and the local pipeline top-14 VIR-bearing contig rule.
+container: quay.io/biocontainers/python:3.12.12
+shell_command: |
+  set -euo pipefail
+  python - <<'PYEOF'
+  import csv, re, random, statistics
+  from collections import defaultdict, Counter
+
+  boundary = float("$(inputs.subtelomeric_boundary)")
+  permutations = int("$(inputs.permutations)")
+  min_cluster_n = int("$(inputs.min_cluster_n)")
+  seed = int("$(inputs.seed)")
+  random.seed(seed)
+
+  GENOMES = [
+      ('PvP01', "$(inputs.pvp01_proteins.path)", "$(inputs.pvp01_vir_ids.path)"),
+      ('PvW1', "$(inputs.pvw1_proteins.path)", "$(inputs.pvw1_vir_ids.path)"),
+      ('PvPAM', "$(inputs.pvpam_proteins.path)", "$(inputs.pvpam_vir_ids.path)")
+  ]
+  cluster_path = "$(inputs.foldseek_clusters.path)"
+
+  def read_ids(path):
+      ids=[]; seen=set()
+      with open(path) as f:
+          for line in f:
+              pid=line.strip().split()[0] if line.strip() else ''
+              if pid and not pid.startswith('#') and pid not in seen:
+                  ids.append(pid); seen.add(pid)
+      return set(ids)
+
+  def parse_protein_coords(path):
+      coords={}
+      loc_re = re.compile(r'location=([^\s|]+):(\d+)-(\d+)\(([+-])\)')
+      loc_re2 = re.compile(r'location=([^\s|]+):(\d+)-(\d+)')
+      with open(path) as f:
+          for line in f:
+              if not line.startswith('>'):
+                  continue
+              header=line[1:].rstrip('\n')
+              pid=header.split()[0]
+              m=loc_re.search(header) or loc_re2.search(header)
+              if not m:
+                  continue
+              chrom=m.group(1); start=int(m.group(2)); end=int(m.group(3))
+              strand=m.group(4) if len(m.groups()) >= 4 else ''
+              coords[pid]={'gene_id':pid,'chrom':chrom,'start':start,'end':end,'strand':strand}
+      return coords
+
+  def read_clusters(path):
+      fs_map={}; cluster_members=defaultdict(set)
+      with open(path) as f:
+          for line in f:
+              if not line.strip() or line.startswith('#'):
+                  continue
+              parts=line.rstrip('\n').split('\t')
+              if len(parts) < 2:
+                  parts=line.split()
+              if len(parts) < 2:
+                  continue
+              rep, member = parts[0], parts[1]
+              fs_map[member]=rep
+              cluster_members[rep].add(member)
+      reps=sorted(cluster_members, key=lambda r:(-len(cluster_members[r]), r))
+      rep_to_name={rep:'FS_' + str(i+1).zfill(3) for i,rep in enumerate(reps)}
+      return fs_map, cluster_members, rep_to_name
+
+  def write_tsv(path, rows, fields):
+      with open(path,'w',newline='') as f:
+          w=csv.DictWriter(f, delimiter='\t', fieldnames=fields, lineterminator='\n')
+          w.writeheader()
+          for r in rows:
+              w.writerow({k:r.get(k,'') for k in fields})
+
+  def mean_nearest_same(rows, cluster):
+      by_chrom=defaultdict(list)
+      for r in rows:
+          by_chrom[r['chrom']].append(r)
+      dists=[]
+      for chrom, xs in by_chrom.items():
+          starts=sorted(r['start'] for r in xs if r['FS_cluster']==cluster)
+          if len(starts) < 2:
+              continue
+          for i,s in enumerate(starts):
+              best=None
+              if i > 0:
+                  best=s-starts[i-1]
+              if i+1 < len(starts):
+                  d=starts[i+1]-s
+                  best=d if best is None or d < best else best
+              if best is not None:
+                  dists.append(best)
+      return sum(dists)/len(dists) if dists else None
+
+  fs_map, cluster_members, rep_to_name = read_clusters(cluster_path)
+  chrom_len_by_genome={}; vir_ids_by_genome={}
+  all_rows=[]; missing_coords=[]; selected_main_chroms={}
+  for genome, prot_path, ids_path in GENOMES:
+      coords = parse_protein_coords(prot_path)
+      vir_ids=read_ids(ids_path)
+      vir_ids_by_genome[genome]=vir_ids
+      # EXACT local pipeline rule: choose the top 14 VIR-bearing contigs by max VIR end coordinate.
+      vir_chrom_max=defaultdict(int)
+      for pid in vir_ids:
+          if pid in coords:
+              c=coords[pid]
+              if c['end'] > vir_chrom_max[c['chrom']]:
+                  vir_chrom_max[c['chrom']] = c['end']
+      chrom_len_by_genome[genome]=vir_chrom_max
+      main_chroms=set(ch for ch,_ in sorted(vir_chrom_max.items(), key=lambda kv:(-kv[1], kv[0]))[:14])
+      selected_main_chroms[genome]=','.join(ch for ch,_ in sorted(vir_chrom_max.items(), key=lambda kv:(-kv[1], kv[0]))[:14])
+      for pid in sorted(vir_ids):
+          if pid not in coords:
+              missing_coords.append({'genome':genome,'gene_id':pid})
+              continue
+          c=coords[pid]
+          rep=fs_map.get(pid)
+          fs_name=rep_to_name.get(rep, 'unclustered')
+          all_rows.append({'gene_id':pid,'genome':genome,'chrom':c['chrom'],'start':c['start'],'end':c['end'],'strand':c['strand'],'FS_cluster':fs_name,'is_main':str(c['chrom'] in main_chroms)})
+
+  main_rows=[r for r in all_rows if r['is_main']=='True']
+  for r in main_rows:
+      clen=chrom_len_by_genome[r['genome']][r['chrom']]
+      dist=min(r['start'], max(0, clen-r['start']))
+      r['chrom_len']=clen
+      r['dist_to_end']=dist
+      r['rel_end']=dist/clen if clen else ''
+
+  by_cluster_genome=defaultdict(list)
+  for r in main_rows:
+      if r['FS_cluster'] != 'unclustered':
+          by_cluster_genome[(r['FS_cluster'], r['genome'])].append(r)
+  sub_rows=[]
+  for (cluster, genome), xs in sorted(by_cluster_genome.items()):
+      dists=[float(r['dist_to_end']) for r in xs]
+      rels=[float(r['rel_end']) for r in xs]
+      chroms={r['chrom'] for r in xs}
+      sub_rows.append({'FS_cluster':cluster,'genome':genome,'n':len(xs),'n_chroms':len(chroms),'med_rel_end':statistics.median(rels),'frac_outer10':sum(1 for v in rels if v < boundary)/len(rels),'median_bp':statistics.median(dists),'median_kb':round(statistics.median(dists)/1000,1)})
+
+  cluster_genome_counts=defaultdict(Counter)
+  for r in main_rows:
+      if r['FS_cluster'] != 'unclustered':
+          cluster_genome_counts[r['FS_cluster']][r['genome']] += 1
+  universal=sorted([c for c,cnt in cluster_genome_counts.items() if all(cnt[g] > 0 for g,_,_ in GENOMES)], key=lambda c:(-sum(cluster_genome_counts[c].values()), c))
+  chrom_count_rows=[]
+  for c in universal:
+      chrom_count_rows.append({'FS_cluster':c,'PvP01':cluster_genome_counts[c]['PvP01'],'PvW1':cluster_genome_counts[c]['PvW1'],'PvPAM':cluster_genome_counts[c]['PvPAM'],'total_main':sum(cluster_genome_counts[c].values())})
+
+  tandem_rows=[]
+  for genome,_,_ in GENOMES:
+      g_rows=[r for r in main_rows if r['genome']==genome and r['FS_cluster']!='unclustered']
+      labels=[r['FS_cluster'] for r in g_rows]
+      for cluster in sorted(set(labels), key=lambda c:(-labels.count(c), c)):
+          n=labels.count(cluster)
+          if n < min_cluster_n:
+              continue
+          obs=mean_nearest_same(g_rows, cluster)
+          if obs is None:
+              continue
+          null=[]
+          for i in range(permutations):
+              shuf=labels[:]
+              random.shuffle(shuf)
+              shuf_rows=[]
+              for base,label in zip(g_rows, shuf):
+                  nr=base.copy(); nr['FS_cluster']=label; shuf_rows.append(nr)
+              val=mean_nearest_same(shuf_rows, cluster)
+              if val is not None:
+                  null.append(val)
+          p=sum(1 for v in null if v <= obs)/len(null) if null else ''
+          tandem_rows.append({'FS_cluster':cluster,'genome':genome,'n_on_main':n,'obs_kb':round(obs/1000,1),'rand_med_kb':round(statistics.median(null)/1000,1) if null else '', 'p_tandem':p})
+
+  report=[]
+  for metric,value in [('seed',seed),('permutations',permutations),('subtelomeric_boundary',boundary),('main_chrom_rule','top14_vir_bearing_by_max_vir_end'),('foldseek_clusters_total',len(rep_to_name))]:
+      report.append({'metric':metric,'value':value})
+  for genome,_,_ in GENOMES:
+      total_ids=len(vir_ids_by_genome[genome])
+      total_coords=sum(1 for r in all_rows if r['genome']==genome)
+      main=sum(1 for r in main_rows if r['genome']==genome)
+      outer=sum(1 for r in main_rows if r['genome']==genome and float(r['rel_end']) < boundary)
+      for metric,value in [(genome+'_selected_main_chroms',selected_main_chroms[genome]),(genome+'_vir_ids',total_ids),(genome+'_vir_with_coords',total_coords),(genome+'_main_chrom_vir',main),(genome+'_outer10_count',outer),(genome+'_outer10_fraction',outer/main if main else '')]:
+          report.append({'metric':metric,'value':value})
+  outer_all=sum(1 for r in main_rows if float(r['rel_end']) < boundary)
+  for metric,value in [('all_vir_with_coords',len(all_rows)),('all_main_chrom_vir',len(main_rows)),('all_outer10_count',outer_all),('all_outer10_fraction',outer_all/len(main_rows) if main_rows else ''),('strict_universal_clusters_main',len(universal)),('tandem_tests',len(tandem_rows)),('tandem_tests_p_lt_0.05',sum(1 for r in tandem_rows if r['p_tandem'] != '' and float(r['p_tandem']) < 0.05)),('missing_coordinate_ids',len(missing_coords))]:
+      report.append({'metric':metric,'value':value})
+
+  write_tsv('vir_coords.tsv', all_rows, ['gene_id','genome','chrom','start','end','strand','FS_cluster'])
+  write_tsv('vir_coords_main.tsv', main_rows, ['gene_id','genome','chrom','start','end','strand','FS_cluster','is_main','chrom_len','dist_to_end','rel_end'])
+  write_tsv('spatial_features.tsv', sub_rows, ['FS_cluster','genome','n','n_chroms','med_rel_end','frac_outer10','median_bp','median_kb'])
+  write_tsv('chrom_counts.tsv', chrom_count_rows, ['FS_cluster','PvP01','PvW1','PvPAM','total_main'])
+  write_tsv('tandem_test_main.tsv', tandem_rows, ['FS_cluster','genome','n_on_main','obs_kb','rand_med_kb','p_tandem'])
+  write_tsv('spatial_report.tsv', report, ['metric','value'])
+  write_tsv('missing_coordinate_ids.tsv', missing_coords, ['genome','gene_id'])
+  PYEOF
+inputs:
+- name: pvp01_proteins
+  label: PvP01 protein FASTA
+  type: data
+- name: pvw1_proteins
+  label: PvW1 protein FASTA
+  type: data
+- name: pvpam_proteins
+  label: PvPAM protein FASTA
+  type: data
+- name: pvp01_vir_ids
+  label: PvP01 verified VIR IDs
+  type: data
+- name: pvw1_vir_ids
+  label: PvW1 verified VIR IDs
+  type: data
+- name: pvpam_vir_ids
+  label: PvPAM verified VIR IDs
+  type: data
+- name: foldseek_clusters
+  label: Foldseek cluster assignment TSV
+  type: data
+- name: subtelomeric_boundary
+  label: Outer chromosome fraction for subtelomeric classification
+  type: float
+  value: 0.1
+- name: permutations
+  label: Label-shuffle permutations
+  type: integer
+  value: 500
+- name: min_cluster_n
+  label: Minimum cluster members on main chromosomes for tandem test
+  type: integer
+  value: 10
+- name: seed
+  label: Random seed
+  type: integer
+  value: 42
+outputs:
+- name: vir_coords
+  label: VIR coordinate table
+  type: data
+  format: tabular
+  from_work_dir: vir_coords.tsv
+- name: vir_coords_main
+  label: VIR main-chromosome coordinate table
+  type: data
+  format: tabular
+  from_work_dir: vir_coords_main.tsv
+- name: spatial_features
+  label: Per-cluster spatial features
+  type: data
+  format: tabular
+  from_work_dir: spatial_features.tsv
+- name: chrom_counts
+  label: Universal cluster main-chromosome counts
+  type: data
+  format: tabular
+  from_work_dir: chrom_counts.tsv
+- name: tandem_test_main
+  label: Tandem label-shuffle tests
+  type: data
+  format: tabular
+  from_work_dir: tandem_test_main.tsv
+- name: spatial_report
+  label: Spatial analysis report
+  type: data
+  format: tabular
+  from_work_dir: spatial_report.tsv
+- name: missing_coordinate_ids
+  label: VIR IDs missing coordinates
+  type: data
+  format: tabular
+  from_work_dir: missing_coordinate_ids.tsv
+help:
+  format: markdown
+  content: Uses verified VIR ID lists as the authoritative PIR/VIR set, assigns accepted GPU Foldseek cluster labels where
+    available, selects main chromosomes using the local pipeline rule (top 14 VIR-bearing contigs by max VIR end coordinate),
+    computes outer-10% enrichment, and performs 500 same-cluster nearest-neighbor label-shuffle tests.

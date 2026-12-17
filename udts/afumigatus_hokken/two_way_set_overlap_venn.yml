@@ -1,0 +1,343 @@
+citations: null
+class: GalaxyUserTool
+configfiles:
+- content: |
+    import csv
+    import html as html_module
+    import re
+
+    # v1.0.3 fix: normalize AFUA_<chr>G<locus> (this workflow's own convention, e.g.
+    # AFUA_1G17110) and AspGD-style Afu<chr>g<locus> (comparator files, e.g. Afu1g00110)
+    # to one canonical key before set comparison, so cross-convention overlap is not
+    # zeroed out by a naming difference alone.
+    CANONICAL_ID_RE = re.compile(r"^(?:AFUA_|Afu)(\d+)[Gg](\d+)$", re.IGNORECASE)
+
+
+    def canonical_id(raw):
+        value = raw.strip()
+        m = CANONICAL_ID_RE.match(value)
+        if not m:
+            return value.upper()
+        chrom, locus = m.groups()
+        return f"AFUA_{chrom}G{locus.zfill(5)}"
+
+    SERIES_0_PATH = "$(inputs.series_0_file.path)"
+    SERIES_0_HEADER = "$(inputs.series_0_header)".strip().lower() == "true"
+    SERIES_0_COLUMN = $(inputs.series_0_column)
+    SERIES_0_NAME = "$(inputs.series_0_name)"
+
+    SERIES_1_PATH = "$(inputs.series_1_file.path)"
+    SERIES_1_HEADER = "$(inputs.series_1_header)".strip().lower() == "true"
+    SERIES_1_COLUMN = $(inputs.series_1_column)
+    SERIES_1_NAME = "$(inputs.series_1_name)"
+
+    TEXT_OUT = "output_text.tsv"
+    SUMMARY_OUT = "output_summary.svg"
+
+
+    def load_ids(path, has_header, column_1based):
+        """Return (canonical_ids_in_order, canonical_set, canonical_to_raw_display_map)."""
+        ids = []
+        seen = set()
+        raw_display = {}
+        col = column_1based - 1
+        with open(path, newline="") as fh:
+            reader = csv.reader(fh, delimiter="\t")
+            rows = list(reader)
+        if has_header and rows:
+            rows = rows[1:]
+        for row in rows:
+            if col >= len(row):
+                continue
+            value = row[col].strip()
+            if not value:
+                continue
+            cid = canonical_id(value)
+            if cid in seen:
+                continue
+            seen.add(cid)
+            ids.append(cid)
+            raw_display[cid] = value
+        return ids, seen, raw_display
+
+
+    def write_membership_table(ids_0, set_0, ids_1, set_1, raw_0, raw_1, name_0, name_1, out_path):
+        col_0 = f"in_{name_0}"
+        col_1 = f"in_{name_1}"
+        seen_order = list(ids_0)
+        seen_set = set(ids_0)
+        for cid in ids_1:
+            if cid not in seen_set:
+                seen_order.append(cid)
+                seen_set.add(cid)
+
+        with open(out_path, "w", newline="") as out:
+            writer = csv.writer(out, delimiter="\t")
+            writer.writerow(["gene_id", col_0, col_1, "membership"])
+            for cid in seen_order:
+                in_0 = cid in set_0
+                in_1 = cid in set_1
+                # canonical id (cid) is the comparison key only; display the original,
+                # as-read id string (v1.0.3) -- prefer series_0's spelling when the row
+                # is shared, else whichever series actually carried the id.
+                display_id = raw_0.get(cid) or raw_1.get(cid) or cid
+                if in_0 and in_1:
+                    membership = "shared"
+                elif in_0:
+                    membership = f"{name_0}_only"
+                else:
+                    membership = f"{name_1}_only"
+                writer.writerow([display_id, int(in_0), int(in_1), membership])
+
+
+    def write_summary_svg(only_0, shared, only_1, name_0, name_1, out_path):
+        esc_0 = html_module.escape(name_0)
+        esc_1 = html_module.escape(name_1)
+        title_text = html_module.escape(
+            f"2-way overlap: {esc_0} only={only_0}, shared={shared}, {esc_1} only={only_1}"
+        )
+        content = f'''<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+    <svg viewBox="0 0 480 300" xmlns="http://www.w3.org/2000/svg" font-family="sans-serif">
+    <title>{title_text}</title>
+    <circle cx="190" cy="150" r="110" fill="#4C72B0" fill-opacity="0.45" stroke="#2A4A78" stroke-width="2"/>
+    <circle cx="290" cy="150" r="110" fill="#DD8452" fill-opacity="0.45" stroke="#8C4A22" stroke-width="2"/>
+    <text x="130" y="150" text-anchor="middle" font-size="22" font-weight="bold">{only_0}</text>
+    <text x="240" y="150" text-anchor="middle" font-size="22" font-weight="bold">{shared}</text>
+    <text x="350" y="150" text-anchor="middle" font-size="22" font-weight="bold">{only_1}</text>
+    <text x="120" y="40" text-anchor="middle" font-size="14">{esc_0}</text>
+    <text x="360" y="40" text-anchor="middle" font-size="14">{esc_1}</text>
+    </svg>
+    '''
+        with open(out_path, "w") as out:
+            out.write(content)
+
+
+    def main():
+        ids_0, set_0, raw_0 = load_ids(SERIES_0_PATH, SERIES_0_HEADER, SERIES_0_COLUMN)
+        ids_1, set_1, raw_1 = load_ids(SERIES_1_PATH, SERIES_1_HEADER, SERIES_1_COLUMN)
+
+        shared = len(set_0 & set_1)
+        only_0 = len(set_0) - shared
+        only_1 = len(set_1) - shared
+
+        write_membership_table(ids_0, set_0, ids_1, set_1, raw_0, raw_1, SERIES_0_NAME, SERIES_1_NAME, TEXT_OUT)
+        write_summary_svg(only_0, shared, only_1, SERIES_0_NAME, SERIES_1_NAME, SUMMARY_OUT)
+
+
+    if __name__ == "__main__":
+        main()
+  eval_engine: ecmascript
+  filename: two_way_venn.py
+  name: null
+container: python:3.11-slim
+description: '2-way set-overlap comparison between two gene-ID lists: a membership/overlap table plus a simple 2-circle Venn
+  diagram summary. v1.0.3: gene IDs are canonicalized (AFUA_<chr>G<locus> vs AspGD-style Afu<chr>g<locus>) before set comparison,
+  so cross-study overlap is no longer zeroed out by naming-convention mismatch; original id strings are still shown in output_text.'
+edam_operations: null
+edam_topics: null
+help:
+  content: |
+    Authored as a Galaxy user-defined tool substitute for
+    toolshed.g2.bx.psu.edu/repos/lnguyen/venn_diagram_plotter/Jvenn v1.0, which the
+    `cross_study_comparison_stress` and `cross_study_comparison_voriconazole` steps in
+    this workflow use but which is not installed on the target usegalaxy.org instance
+    (confirmed via live `GET /api/tools/<id>` -> 404) and cannot be Tool-Shed-installed
+    there without admin rights this account does not have. This tool exists so those
+    two steps can each be rewired (in a later integration stage -- this authoring step
+    does not itself rewire the workflow) to a Galaxy User-Defined Tool registered via
+    the Dynamic Tools API instead. Both steps use Jvenn identically apart from which
+    comparator file is wired to the second series, so one UDT definition serves both.
+
+    **Scope narrowing, deliberate and documented:** real Jvenn supports 1-6 input sets
+    and renders an interactive HTML Venn/Euler diagram (downloadable as PNG/SVG) plus a
+    "common/specific elements" tabular export. Both workflow steps that use it here only
+    ever wire exactly **2** series (`series_0`/`series_1`), never 3-6 -- so this UDT is
+    authored as a fixed 2-way comparison only, not a generalized 1-6-way repeat like
+    Jvenn's own `series` repeat parameter. This is a narrower tool than Jvenn, not a
+    broader one; it is not a suitable substitute for any future step that needs a 3+-way
+    comparison.
+
+    **`output_summary` is a simplified static 2-circle SVG diagram, not Jvenn's real
+    interactive proportional-area Venn diagram.** Circle sizes and overlap geometry here
+    are fixed/schematic (not drawn proportional to set sizes), and there is no
+    interactivity (no hover, no per-region click-to-list, no PNG/SVG re-export UI as
+    Jvenn's own help text describes) -- generating a genuinely interactive, proportional-
+    area two-circle diagram was judged out of reasonable scope for a Python-stdlib-only
+    UDT with no plotting library available in the `python:3.11-slim` container. Each
+    region (series-0-only, shared, series-1-only) is still labeled with its real element
+    count and the two series' display names, so the diagram remains informative even
+    though it is schematic rather than proportional. A later integration stage is free to
+    decide this output isn't worth wiring at all and drop it, keeping only `output_text`.
+
+    **v1.0.3 fix (ledger gene-id-convention-normalization-missing / forensic bug #3):** this
+    workflow's own DEGs use the `AFUA_<chr>G<locus>` systematic-locus-tag convention (e.g.
+    `AFUA_1G17110`), while the `comparator_deg_voriconazole` / `comparator_deg_stress`
+    comparator files use AspGD-style `Afu<chr>g<locus>` ids (e.g. `Afu1g00110`) for the same
+    genes -- confirmed directly from this pipeline's own real fixtures, not assumed. Before
+    set membership/overlap is computed, every id from either convention is canonicalized
+    (uppercased, `Afu`/`AFUA_` prefix normalized to `AFUA_`, `g`/`G` normalized to `G`, locus
+    number zero-padded) into one common key; this canonical form is used ONLY as the internal
+    comparison key -- `output_text` still displays each row's original, as-read id string, so
+    the table stays human-readable. Ids in neither recognized convention fall back to a
+    simple uppercased key (best-effort, not silently dropped).
+
+    **v1.0.2 fix:** `output_summary` is declared `format: svg` (was `format: html`) and the
+    script now writes a bare, standalone `<svg>...</svg>` document (with an XML
+    declaration), not a full `<html><head><body>` page embedding an inline `<svg>`.
+    Galaxy's dataset viewer treats `html` as a download-only/sandboxed format it will not
+    render inline, but treats `svg` as an image-like format it displays directly -- the
+    prior html-wrapped version downloaded fine but never rendered in-browser. The
+    surrounding prose/table that the old HTML wrapper included is dropped (a bare SVG
+    document has no place for it); the three region counts and both series' display names
+    remain present as `<text>` elements inside the diagram itself, so no information is
+    lost, only the extra explanatory wrapper.
+
+    **Algorithm:**
+
+    1. Reads `series_0_file` and `series_1_file` as tab-delimited tables. If the
+       corresponding `series_N_header` flag is true, the first line is skipped as a
+       header (mirrors Jvenn's own per-series `header: true` state already set on both
+       workflow steps using it). The gene/element id is read from column
+       `series_N_column` (1-based; both steps already use column 1 -- Galaxy's "c1"
+       convention -- via `ncol: c1`, unchanged in spirit here, just expressed as a plain
+       1-based integer rather than a "cN"-format string).
+    2. Each id is canonicalized (v1.0.3) via `canonical_id()` and deduplicated by that
+       canonical key into two sets, `set_0` and `set_1`, preserving each element's
+       first-seen order per set (for stable output row ordering); the original, as-read id
+       string is kept alongside its canonical key for display.
+    3. `output_text` is a tabular membership table: one row per distinct id (union of
+       both sets, series-0 elements first in original order, then series-1-only elements
+       in original order), with columns `gene_id`, `in_<series_0_name>` (1/0),
+       `in_<series_1_name>` (1/0), `membership` (`shared`, `<series_0_name>_only`, or
+       `<series_1_name>_only`). This mirrors Jvenn's own `output_text` -- a
+       "common/specific elements among compared lists" table -- one row per element
+       rather than Jvenn's own precise column layout, which was not independently
+       inspected byte-for-byte (Jvenn's help text describes the content, not an exact
+       column spec).
+    4. `output_summary` (a bare, standalone SVG document, as of v1.0.2) is the schematic
+       2-circle diagram described above, with the three region counts
+       (`series_0_only`, `shared`, `series_1_only`) and both series' display names
+       rendered as `<text>` elements inside it.
+
+    This is a documented substitute, not a byte-for-byte reimplementation of Jvenn's own
+    JavaScript diagram-rendering code or its exact tabular export format.
+
+    **Port-shape note for later integration (this tool does not itself rewire the
+    workflow):** both `cross_study_comparison_stress` and `cross_study_comparison_voriconazole`
+    currently wire `series_0|se|file` / `series_1|se|file` (Jvenn's nested
+    repeat-parameter port names) to `cross_study_deg_set/out_file1` and a
+    `comparator_deg_*` workflow input respectively, with `state.series[].se.header: true`
+    and `state.series[].se.ncol: c1` for both series, and `state.series[].se.name` giving
+    each series' display name. This tool's equivalent inputs are flat (no nested
+    repeat): `series_0_file` / `series_1_file` (data), `series_0_header` /
+    `series_1_header` (boolean, default true), `series_0_column` / `series_1_column`
+    (integer, default 1), `series_0_name` / `series_1_name` (text, defaulting to
+    "series_0" / "series_1" -- a later integration stage should set these explicitly to
+    each step's existing `state.series[].se.name` values, e.g. "this_study_degs" /
+    "heat_osmotic_superoxide_stress_study" or "voriconazole_exposure_study", to preserve
+    the existing human-readable labels). `output_text` (tabular) is a drop-in for
+    Jvenn's own `output_text` port; `output_summary` (svg, as of v1.0.2) is a drop-in for Jvenn's own
+    `output_summary` port, with the fidelity caveat above -- if that caveat is judged
+    unacceptable for either step's actual purpose, dropping `output_summary` from the
+    rewired step (keeping only `output_text`) is a reasonable alternative integration
+    choice, not a failure of this tool.
+  format: markdown
+id: two_way_set_overlap_venn
+inputs:
+- format:
+  - tabular
+  - txt
+  - data
+  help: Tab-delimited table; one gene/element id per row (e.g. this workflow's cross_study_deg_set/out_file1).
+  label: Series 0 gene/element ID file
+  multiple: false
+  name: series_0_file
+  optional: false
+  type: data
+- help: If true, the first line of series_0_file is skipped rather than treated as a data row.
+  label: Series 0 file has a header row
+  name: series_0_header
+  optional: false
+  type: boolean
+  value: true
+- help: 1-based column index to read the gene/element id from. Both workflow steps using this tool use column 1 (Galaxy's
+    'c1' convention).
+  label: Series 0 gene/element ID column (1-based)
+  max: null
+  min: null
+  name: series_0_column
+  optional: false
+  type: integer
+  validators: []
+  value: 1
+- area: false
+  help: Used as the membership-table column suffix and the SVG diagram label for this series.
+  label: Series 0 display name
+  name: series_0_name
+  optional: false
+  type: text
+  validators: []
+  value: series_0
+- format:
+  - tabular
+  - txt
+  - data
+  help: Tab-delimited table; one gene/element id per row (e.g. a comparator study's DEG list workflow input).
+  label: Series 1 gene/element ID file
+  multiple: false
+  name: series_1_file
+  optional: false
+  type: data
+- help: If true, the first line of series_1_file is skipped rather than treated as a data row.
+  label: Series 1 file has a header row
+  name: series_1_header
+  optional: false
+  type: boolean
+  value: true
+- help: 1-based column index to read the gene/element id from. Both workflow steps using this tool use column 1 (Galaxy's
+    'c1' convention).
+  label: Series 1 gene/element ID column (1-based)
+  max: null
+  min: null
+  name: series_1_column
+  optional: false
+  type: integer
+  validators: []
+  value: 1
+- area: false
+  help: Used as the membership-table column suffix and the SVG diagram label for this series.
+  label: Series 1 display name
+  name: series_1_name
+  optional: false
+  type: text
+  validators: []
+  value: series_1
+license: null
+name: Two-Way Gene Set Overlap (Venn)
+outputs:
+- discover_datasets: null
+  format: tabular
+  format_source: null
+  from_work_dir: output_text.tsv
+  hidden: null
+  label: Set overlap / membership table
+  metadata_source: null
+  name: output_text
+  precreate_directory: false
+  type: data
+- discover_datasets: null
+  format: svg
+  format_source: null
+  from_work_dir: output_summary.svg
+  hidden: null
+  label: 2-way Venn summary (schematic SVG + counts)
+  metadata_source: null
+  name: output_summary
+  precreate_directory: false
+  type: data
+profile: null
+requirements: []
+shell_command: python two_way_venn.py
+tests: null
+version: 1.0.3
+xrefs: null

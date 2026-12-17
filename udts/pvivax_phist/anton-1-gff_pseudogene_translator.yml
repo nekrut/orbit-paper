@@ -1,0 +1,116 @@
+class: GalaxyUserTool
+id: anton-1-gff_pseudogene_translator
+name: GFF Pseudogene Extractor & Translator (1 Core, deterministic)
+version: 1.0.3
+description: Deterministically extract pseudogenic transcript exon intervals from GFF3 and six-frame translate them using
+  BioContainers Python.
+container: quay.io/biocontainers/python:3.12.12
+shell_command: |-
+  cat > translate.py << 'PYEOF'
+  import sys
+  from collections import defaultdict
+
+  CODON_TABLE={"TTT":"F","TTC":"F","TTA":"L","TTG":"L","CTT":"L","CTC":"L","CTA":"L","CTG":"L","ATT":"I","ATC":"I","ATA":"I","ATG":"M","GTT":"V","GTC":"V","GTA":"V","GTG":"V","TCT":"S","TCC":"S","TCA":"S","TCG":"S","CCT":"P","CCC":"P","CCA":"P","CCG":"P","ACT":"T","ACC":"T","ACA":"T","ACG":"T","GCT":"A","GCC":"A","GCA":"A","GCG":"A","TAT":"Y","TAC":"Y","TAA":"*","TAG":"*","CAT":"H","CAC":"H","CAA":"Q","CAG":"Q","AAT":"N","AAC":"N","AAA":"K","AAG":"K","GAT":"D","GAC":"D","GAA":"E","GAG":"E","TGT":"C","TGC":"C","TGA":"*","TGG":"W","CGT":"R","CGC":"R","CGA":"R","CGG":"R","AGT":"S","AGC":"S","AGA":"R","AGG":"R","GGT":"G","GGC":"G","GGA":"G","GGG":"G"}
+
+  def read_fasta(path):
+      seqs={}; cur=None; buf=[]
+      with open(path) as f:
+          for line in f:
+              if line.startswith('>'):
+                  if cur is not None: seqs[cur]=''.join(buf)
+                  cur=line[1:].split()[0]; buf=[]
+              else:
+                  buf.append(line.strip())
+          if cur is not None: seqs[cur]=''.join(buf)
+      return seqs
+
+  def revcomp(seq):
+      return seq.translate(str.maketrans('ACGTacgtNn','TGCAtgcaNn'))[::-1]
+
+  def translate(seq, frame=0):
+      seq=seq[frame:]
+      return ''.join(CODON_TABLE.get(seq[i:i+3].upper(),'X') for i in range(0,len(seq)-2,3))
+
+  def parse_attrs(s):
+      return dict(kv.split('=',1) for kv in s.split(';') if '=' in kv)
+
+  def parse_pseudogene_intervals(gff):
+      tx_order=[]; tx_meta={}; exons=defaultdict(list)
+      with open(gff) as f:
+          for line in f:
+              if line.startswith('#'): continue
+              cols=line.rstrip().split('\t')
+              if len(cols)<9: continue
+              attrs=parse_attrs(cols[8]); ftype=cols[2]
+              if ftype=='pseudogenic_transcript':
+                  tx_id=attrs.get('ID','')
+                  if tx_id:
+                      tx_order.append(tx_id)
+                      tx_meta[tx_id]=(cols[0], int(cols[3]), int(cols[4]), cols[6])
+              elif ftype=='exon':
+                  for parent in attrs.get('Parent','').split(','):
+                      if parent:
+                          exons[parent].append((cols[0], int(cols[3]), int(cols[4]), cols[6]))
+      intervals={}
+      for tx_id in tx_order:
+          rows=exons.get(tx_id) or [tx_meta[tx_id]]
+          intervals[tx_id]=sorted(set(rows), key=lambda e:(e[0], e[1], e[2], e[3]))
+      return tx_order, intervals
+
+  def main(gff_path, genome_path, min_len, out_path):
+      min_len=int(min_len)
+      tx_order, intervals=parse_pseudogene_intervals(gff_path)
+      nuc=read_fasta(genome_path)
+      out=[]
+      for tx_id in tx_order:
+          rows=intervals.get(tx_id, [])
+          if not rows: continue
+          chroms={r[0] for r in rows}; strands={r[3] for r in rows}
+          if len(chroms)!=1 or len(strands)!=1: continue
+          chrom=rows[0][0]; strand=rows[0][3]
+          if chrom not in nuc: continue
+          cds=''.join(nuc[chrom][s-1:e] for _,s,e,_ in rows)
+          if strand=='-': cds=revcomp(cds)
+          for frame in range(3):
+              aa=translate(cds, frame)
+              if len(aa)>=min_len:
+                  out.append(f'>{tx_id}_frame+{frame}\n{aa}\n')
+          rc=revcomp(cds)
+          for frame in range(3):
+              aa=translate(rc, frame)
+              if len(aa)>=min_len:
+                  out.append(f'>{tx_id}_frame-{frame}\n{aa}\n')
+      with open(out_path,'w') as f:
+          f.write(''.join(out))
+
+  if __name__ == '__main__':
+      main(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4])
+  PYEOF
+  python translate.py "$(inputs.gff.path)" "$(inputs.genome.path)" "$(inputs.min_len)" translated_pseudogenes.fasta
+inputs:
+- name: gff
+  label: GFF3 Annotation file
+  type: data
+- name: genome
+  label: Genome FASTA file
+  type: data
+- name: min_len
+  label: Minimum translated fragment length
+  type: integer
+  value: 50
+outputs:
+- name: fasta
+  label: Six-frame translated pseudogenes
+  type: data
+  format: fasta
+  from_work_dir: translated_pseudogenes.fasta
+help:
+  format: markdown
+  content: |-
+    ### What it does
+    This deterministic version extracts pseudogenic transcript loci from GFF3 and translates them for downstream HMM screening.
+
+    For each `pseudogenic_transcript`, child `exon` coordinates are used when present; otherwise the transcript span is used as a fallback. Intervals are sorted deterministically by `(seqid, start, end, strand)`, stitched, reverse-complemented for minus-strand transcripts, and translated in all six reading frames. Translations shorter than `min_len` amino acids are discarded.
+
+    ### Container
+    Uses BioContainers image `quay.io/biocontainers/python:3.12.12`.

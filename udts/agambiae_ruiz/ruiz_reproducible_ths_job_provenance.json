@@ -1,0 +1,75 @@
+{
+  "tool_id": "ruiz_reproducible_ths",
+  "tool_version": null,
+  "job_id": "bbd44e69cb8906b53a9fbf8270b8e917",
+  "history_id": "bbd44e69cb8906b5e87b8ac73fb252a5",
+  "representative_output_hid": 552,
+  "representative_output_id": "f9cad7b01a4721353da0f88e5a03ca2e",
+  "create_time": "2026-09-02T16:17:00.169479",
+  "params": {
+    "reciprocal_fraction": "\"0.51\"",
+    "chromInfo": "\"/cvmfs/data.galaxyproject.org/managed/len/ucsc/anoGam3.len\"",
+    "dbkey": "\"anoGam3\"",
+    "__input_ext": "\"input\""
+  },
+  "inputs": {
+    "mg_rep1": {
+      "id": "f9cad7b01a472135b978e4d645ef6a44",
+      "src": "hda",
+      "uuid": "f977c84c-f7d7-41d4-9aa4-4fcea8353624"
+    },
+    "mg_rep2": {
+      "id": "f9cad7b01a4721359dc3754d6219e3dc",
+      "src": "hda",
+      "uuid": "7e87583a-74f5-421b-b7f1-1d2f66d2f927"
+    },
+    "sg_rep1": {
+      "id": "f9cad7b01a472135ca969e52e3202ff1",
+      "src": "hda",
+      "uuid": "94bc472f-4be2-4ef7-b4ad-4d4df2fccb05"
+    },
+    "sg_rep2": {
+      "id": "f9cad7b01a472135418a55474d085200",
+      "src": "hda",
+      "uuid": "8a17e779-dd84-4d89-bf31-969f9def0e64"
+    }
+  },
+  "outputs": {
+    "mg_reproducible_ths": {
+      "id": "f9cad7b01a472135fe7765e30d73ffea",
+      "src": "hda",
+      "uuid": "eb9d1aa1-35a9-47f4-9ee9-80537e07761a"
+    },
+    "sg_reproducible_ths": {
+      "id": "f9cad7b01a472135b99492579dcc0578",
+      "src": "hda",
+      "uuid": "5b674280-23c7-4ffe-8a5e-605513b0fa8b"
+    },
+    "common_reproducible_ths": {
+      "id": "f9cad7b01a4721351ca41e74b40ada3b",
+      "src": "hda",
+      "uuid": "2dcdbce3-4e1d-4631-916f-d89043f28312"
+    },
+    "mg_unique_ths": {
+      "id": "f9cad7b01a47213582e71b3c1187ca1b",
+      "src": "hda",
+      "uuid": "aaea0d74-029a-4aa4-8b90-f28d666f0b7e"
+    },
+    "sg_unique_ths": {
+      "id": "f9cad7b01a47213565f637640aeb1609",
+      "src": "hda",
+      "uuid": "3bfcadcc-cf6c-4ea8-a314-8247d6263bda"
+    },
+    "overlap_details": {
+      "id": "f9cad7b01a472135562d694d1173118f",
+      "src": "hda",
+      "uuid": "b21ccfaa-49e3-4ae7-875d-3f3b6be018be"
+    },
+    "summary": {
+      "id": "f9cad7b01a4721353da0f88e5a03ca2e",
+      "src": "hda",
+      "uuid": "834e54b5-b1ea-4576-ba98-7f346f0e2b64"
+    }
+  },
+  "command_line": "set -euo pipefail\n\npython3 <<'PY'\nfrom collections import defaultdict\n\nmg1_path = '/jetstream2/scratch/main/jobs/79505383/inputs/dataset_f977c84c-f7d7-41d4-9aa4-4fcea8353624.dat'\nmg2_path = '/jetstream2/scratch/main/jobs/79505383/inputs/dataset_7e87583a-74f5-421b-b7f1-1d2f66d2f927.dat'\nsg1_path = '/jetstream2/scratch/main/jobs/79505383/inputs/dataset_94bc472f-4be2-4ef7-b4ad-4d4df2fccb05.dat'\nsg2_path = '/jetstream2/scratch/main/jobs/79505383/inputs/dataset_8a17e779-dd84-4d89-bf31-969f9def0e64.dat'\nrecip = float('0.51')\n\n\ndef read_bed(path, label):\n    rows = []\n    with open(path) as fh:\n        for i, line in enumerate(fh, 1):\n            if not line.strip() or line.startswith('#'):\n                continue\n            f = line.rstrip('\\n').split('\\t')\n            if len(f) < 3:\n                continue\n            chrom = f[0]\n            start = int(float(f[1]))\n            end = int(float(f[2]))\n            if end <= start:\n                continue\n            rows.append({\n                'chrom': chrom,\n                'start': start,\n                'end': end,\n                'name': f[3] if len(f) > 3 else f'{label}_{len(rows)+1}',\n                'score': f[4] if len(f) > 4 else '0',\n                'line': line.rstrip('\\n'),\n                'label': label,\n                'idx': len(rows) + 1,\n            })\n    rows.sort(key=lambda r: (r['chrom'], r['start'], r['end']))\n    return rows\n\n\ndef by_chrom(rows):\n    d = defaultdict(list)\n    for r in rows:\n        d[r['chrom']].append(r)\n    return d\n\n\ndef ovlen(a, b):\n    return max(0, min(a['end'], b['end']) - max(a['start'], b['start']))\n\n\ndef reciprocal_hit(a, b, frac):\n    ov = ovlen(a, b)\n    if ov <= 0:\n        return False, ov, 0.0, 0.0\n    fa = ov / (a['end'] - a['start'])\n    fb = ov / (b['end'] - b['start'])\n    return fa >= frac and fb >= frac, ov, fa, fb\n\n\ndef reproducible(a_rows, b_rows, tissue, frac):\n    b_by = by_chrom(b_rows)\n    intervals = []\n    details = []\n    a_hit = set()\n    b_hit = set()\n    pairs = 0\n    for ai, a in enumerate(a_rows):\n        blist = b_by.get(a['chrom'], [])\n        # simple sweep over potentially overlapping same-chrom intervals\n        for bi, b in enumerate(blist):\n            if b['end'] <= a['start']:\n                continue\n            if b['start'] >= a['end']:\n                break\n            ok, ov, fa, fb = reciprocal_hit(a, b, frac)\n            if ok:\n                pairs += 1\n                a_hit.add(a['idx'])\n                b_hit.add(b['idx'])\n                s = min(a['start'], b['start'])\n                e = max(a['end'], b['end'])\n                intervals.append((a['chrom'], s, e, a['name'], b['name'], ov, fa, fb))\n                details.append((tissue, a['chrom'], a['start'], a['end'], a['name'], b['start'], b['end'], b['name'], ov, fa, fb, s, e))\n    merged = merge_intervals([(c, s, e) for c, s, e, *_ in intervals])\n    return merged, details, len(a_hit), len(b_hit), pairs\n\n\ndef merge_intervals(intervals):\n    intervals = sorted(intervals)\n    out = []\n    for chrom, start, end in intervals:\n        if not out or out[-1][0] != chrom or start > out[-1][2]:\n            out.append([chrom, start, end])\n        else:\n            if end > out[-1][2]:\n                out[-1][2] = end\n    return [(c, s, e) for c, s, e in out]\n\n\ndef write_bed(path, intervals, prefix):\n    with open(path, 'w') as out:\n        for i, (chrom, start, end) in enumerate(intervals, 1):\n            out.write(f'{chrom}\\t{start}\\t{end}\\t{prefix}_{i}\\t0\\t.\\n')\n\n\ndef compare_sets(a_intervals, b_intervals, frac):\n    a_rows = [{'chrom': c, 'start': s, 'end': e, 'idx': i+1, 'name': f'MG_{i+1}'} for i, (c,s,e) in enumerate(a_intervals)]\n    b_rows = [{'chrom': c, 'start': s, 'end': e, 'idx': i+1, 'name': f'SG_{i+1}'} for i, (c,s,e) in enumerate(b_intervals)]\n    b_by = by_chrom(b_rows)\n    common_intervals = []\n    a_common = set()\n    b_common = set()\n    common_details = []\n    for a in a_rows:\n        for b in b_by.get(a['chrom'], []):\n            if b['end'] <= a['start']:\n                continue\n            if b['start'] >= a['end']:\n                break\n            ok, ov, fa, fb = reciprocal_hit(a, b, frac)\n            if ok:\n                a_common.add(a['idx'])\n                b_common.add(b['idx'])\n                common_intervals.append((a['chrom'], min(a['start'], b['start']), max(a['end'], b['end'])))\n                common_details.append(('common', a['chrom'], a['start'], a['end'], a['name'], b['start'], b['end'], b['name'], ov, fa, fb, min(a['start'], b['start']), max(a['end'], b['end'])))\n    common = merge_intervals(common_intervals)\n    mg_unique = [(r['chrom'], r['start'], r['end']) for r in a_rows if r['idx'] not in a_common]\n    sg_unique = [(r['chrom'], r['start'], r['end']) for r in b_rows if r['idx'] not in b_common]\n    return common, mg_unique, sg_unique, common_details, len(a_common), len(b_common)\n\nmg1 = read_bed(mg1_path, 'MG_rep1')\nmg2 = read_bed(mg2_path, 'MG_rep2')\nsg1 = read_bed(sg1_path, 'SG_rep1')\nsg2 = read_bed(sg2_path, 'SG_rep2')\n\nmg_rep, mg_details, mg1_hits, mg2_hits, mg_pairs = reproducible(mg1, mg2, 'MG', recip)\nsg_rep, sg_details, sg1_hits, sg2_hits, sg_pairs = reproducible(sg1, sg2, 'SG', recip)\ncommon, mg_unique, sg_unique, common_details, mg_common_hits, sg_common_hits = compare_sets(mg_rep, sg_rep, recip)\n\nwrite_bed('mg_reproducible_ths.bed', mg_rep, 'MG_reproducible_THS')\nwrite_bed('sg_reproducible_ths.bed', sg_rep, 'SG_reproducible_THS')\nwrite_bed('common_reproducible_ths.bed', common, 'Common_reproducible_THS')\nwrite_bed('mg_unique_ths.bed', mg_unique, 'MG_unique_THS')\nwrite_bed('sg_unique_ths.bed', sg_unique, 'SG_unique_THS')\n\nwith open('overlap_details.tsv', 'w') as out:\n    out.write('comparison\\tchrom\\ta_start\\ta_end\\ta_name\\tb_start\\tb_end\\tb_name\\toverlap_bp\\tfraction_a\\tfraction_b\\tunion_start\\tunion_end\\n')\n    for row in mg_details + sg_details + common_details:\n        out.write('\\t'.join(map(str, row)) + '\\n')\n\nwith open('summary.tsv', 'w') as out:\n    out.write('metric\\tvalue\\n')\n    vals = {\n        'reciprocal_fraction': recip,\n        'mg_rep1_input_peaks': len(mg1),\n        'mg_rep2_input_peaks': len(mg2),\n        'sg_rep1_input_peaks': len(sg1),\n        'sg_rep2_input_peaks': len(sg2),\n        'mg_reciprocal_pairs': mg_pairs,\n        'mg_rep1_peaks_with_reciprocal_hit': mg1_hits,\n        'mg_rep2_peaks_with_reciprocal_hit': mg2_hits,\n        'mg_reproducible_merged_ths': len(mg_rep),\n        'sg_reciprocal_pairs': sg_pairs,\n        'sg_rep1_peaks_with_reciprocal_hit': sg1_hits,\n        'sg_rep2_peaks_with_reciprocal_hit': sg2_hits,\n        'sg_reproducible_merged_ths': len(sg_rep),\n        'common_reciprocal_mg_ths': mg_common_hits,\n        'common_reciprocal_sg_ths': sg_common_hits,\n        'common_merged_ths': len(common),\n        'mg_unique_ths': len(mg_unique),\n        'sg_unique_ths': len(sg_unique),\n    }\n    for k, v in vals.items():\n        out.write(f'{k}\\t{v}\\n')\nPY"
+}

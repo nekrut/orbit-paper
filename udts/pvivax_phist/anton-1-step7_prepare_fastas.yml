@@ -1,0 +1,113 @@
+class: GalaxyUserTool
+id: anton-1-step7_prepare_fastas
+name: Step 7 FASTA Preparation (1 Core)
+version: 1.0.0
+description: Prepare GPU FS_001 per-genome FASTAs and non-VIR PvW1/PvPAM proteomes for microsynteny orthology analysis.
+container: quay.io/biocontainers/python:3.12.12
+shell_command: |
+  set -euo pipefail
+  python - <<'PYEOF'
+  from pathlib import Path
+
+  def read_ids(path):
+      return {line.strip() for line in Path(path).read_text().splitlines() if line.strip()}
+
+  def fasta_iter(path):
+      sid=None; header=None; seq=[]
+      with open(path) as f:
+          for line in f:
+              if line.startswith('>'):
+                  if sid is not None:
+                      yield sid, header, ''.join(seq)
+                  header=line[1:].rstrip('\n')
+                  sid=header.split()[0]
+                  seq=[]
+              else:
+                  seq.append(line.strip())
+          if sid is not None:
+              yield sid, header, ''.join(seq)
+
+  def write_fasta(records, path):
+      n=0
+      with open(path,'w') as out:
+          for sid, header, seq in records:
+              out.write('>'+header+'\n')
+              for i in range(0,len(seq),60):
+                  out.write(seq[i:i+60]+'\n')
+              n += 1
+      return n
+
+  fs001 = list(fasta_iter("$(inputs.fs001_fasta.path)"))
+  w1_prot = list(fasta_iter("$(inputs.pvw1_proteins.path)"))
+  pam_prot = list(fasta_iter("$(inputs.pvpam_proteins.path)"))
+  w1_vir = read_ids("$(inputs.pvw1_vir_ids.path)")
+  pam_vir = read_ids("$(inputs.pvpam_vir_ids.path)")
+
+  # Protein ID prefixes in this dataset: PvW1 = CAG..., PvPAM = CAI..., PvP01 = PVP01...
+  w1_fs001 = [r for r in fs001 if r[0].startswith('CAG')]
+  pam_fs001 = [r for r in fs001 if r[0].startswith('CAI')]
+
+  n_w1_fs = write_fasta(w1_fs001, 'fs001_PvW1_gpu.fasta')
+  n_pam_fs = write_fasta(pam_fs001, 'fs001_PvPAM_gpu.fasta')
+  n_w1_non = write_fasta((r for r in w1_prot if r[0] not in w1_vir), 'PvW1_nonvir.fasta')
+  n_pam_non = write_fasta((r for r in pam_prot if r[0] not in pam_vir), 'PvPAM_nonvir.fasta')
+
+  with open('step7_prepare_report.tsv','w') as out:
+      out.write('metric\tcount\n')
+      out.write(f'input_fs001_total\t{len(fs001)}\n')
+      out.write(f'fs001_PvW1\t{n_w1_fs}\n')
+      out.write(f'fs001_PvPAM\t{n_pam_fs}\n')
+      out.write(f'fs001_other\t{len(fs001)-n_w1_fs-n_pam_fs}\n')
+      out.write(f'PvW1_proteome_total\t{len(w1_prot)}\n')
+      out.write(f'PvW1_vir_ids\t{len(w1_vir)}\n')
+      out.write(f'PvW1_nonvir\t{n_w1_non}\n')
+      out.write(f'PvPAM_proteome_total\t{len(pam_prot)}\n')
+      out.write(f'PvPAM_vir_ids\t{len(pam_vir)}\n')
+      out.write(f'PvPAM_nonvir\t{n_pam_non}\n')
+  PYEOF
+inputs:
+- name: fs001_fasta
+  label: Accepted GPU FS_001 FASTA
+  type: data
+- name: pvw1_proteins
+  label: PvW1 protein FASTA
+  type: data
+- name: pvpam_proteins
+  label: PvPAM protein FASTA
+  type: data
+- name: pvw1_vir_ids
+  label: PvW1 VIR IDs
+  type: data
+- name: pvpam_vir_ids
+  label: PvPAM VIR IDs
+  type: data
+outputs:
+- name: fs001_pvw1
+  label: GPU FS_001 PvW1 FASTA
+  type: data
+  format: fasta
+  from_work_dir: fs001_PvW1_gpu.fasta
+- name: fs001_pvpam
+  label: GPU FS_001 PvPAM FASTA
+  type: data
+  format: fasta
+  from_work_dir: fs001_PvPAM_gpu.fasta
+- name: pvw1_nonvir
+  label: PvW1 non-VIR proteome FASTA
+  type: data
+  format: fasta
+  from_work_dir: PvW1_nonvir.fasta
+- name: pvpam_nonvir
+  label: PvPAM non-VIR proteome FASTA
+  type: data
+  format: fasta
+  from_work_dir: PvPAM_nonvir.fasta
+- name: report
+  label: Step 7 FASTA preparation report
+  type: data
+  format: tabular
+  from_work_dir: step7_prepare_report.tsv
+help:
+  format: markdown
+  content: Splits accepted GPU FS_001 by ID prefix (CAG=PvW1, CAI=PvPAM) and removes HMM-defined VIR IDs from PvW1/PvPAM proteomes
+    to form housekeeping/non-VIR inputs.

@@ -1,0 +1,94 @@
+class: GalaxyUserTool
+id: anton-1-foldseek_cluster_extract
+name: Foldseek Cluster Extractor (1 Core)
+version: 1.0.0
+description: Extract ranked Foldseek cluster members from a FASTA file using a Foldseek cluster TSV.
+container: quay.io/biocontainers/python:3.12.12
+shell_command: |
+  set -euo pipefail
+  python - <<'PYEOF'
+  from pathlib import Path
+  rank = int("$(inputs.rank)")
+  cluster_path = Path("$(inputs.cluster_tsv.path)")
+  fasta_path = Path("$(inputs.sequences.path)")
+  clusters = {}
+  order = []
+  with cluster_path.open() as f:
+      for line in f:
+          if not line.strip():
+              continue
+          rep, member = line.rstrip('\n').split('\t')[:2]
+          if rep not in clusters:
+              clusters[rep] = []
+              order.append(rep)
+          clusters[rep].append(member)
+  if not clusters:
+      raise SystemExit('No clusters found')
+  # Rank clusters by unique member count descending, then representative ID for deterministic tie-break.
+  ranked = sorted(clusters.items(), key=lambda kv: (-len(dict.fromkeys(kv[1])), kv[0]))
+  if rank < 1 or rank > len(ranked):
+      raise SystemExit(f'Rank {rank} outside cluster count {len(ranked)}')
+  rep, members_raw = ranked[rank-1]
+  members = list(dict.fromkeys(members_raw))
+  member_set = set(members)
+  seqs = {}
+  headers = {}
+  cur_id = None
+  cur_header = None
+  cur = []
+  with fasta_path.open() as f:
+      for line in f:
+          if line.startswith('>'):
+              if cur_id is not None:
+                  seqs[cur_id] = ''.join(cur)
+                  headers[cur_id] = cur_header
+              cur_header = line[1:].rstrip('\n')
+              cur_id = cur_header.split()[0]
+              cur = []
+          else:
+              cur.append(line.strip())
+  if cur_id is not None:
+      seqs[cur_id] = ''.join(cur)
+      headers[cur_id] = cur_header
+  missing = [m for m in members if m not in seqs]
+  with open('cluster_members.fasta','w') as out:
+      for m in members:
+          if m in seqs:
+              out.write(f'>{headers[m]}\n')
+              s = seqs[m]
+              for i in range(0, len(s), 60):
+                  out.write(s[i:i+60] + '\n')
+  with open('cluster_extract_report.tsv','w') as out:
+      out.write('rank\trep_id\tmembers_in_cluster\twritten_sequences\tmissing_sequences\n')
+      out.write(f'{rank}\t{rep}\t{len(members)}\t{len(members)-len(missing)}\t{len(missing)}\n')
+      if missing:
+          out.write('\nmissing_id\n')
+          for m in missing:
+              out.write(m+'\n')
+  PYEOF
+inputs:
+- name: cluster_tsv
+  label: Foldseek cluster TSV
+  type: data
+- name: sequences
+  label: Source FASTA
+  type: data
+- name: rank
+  label: Cluster rank by size
+  type: integer
+  value: 1
+outputs:
+- name: cluster_fasta
+  label: Extracted Foldseek cluster FASTA
+  type: data
+  format: fasta
+  from_work_dir: cluster_members.fasta
+- name: report
+  label: Foldseek cluster extraction report
+  type: data
+  format: tabular
+  from_work_dir: cluster_extract_report.tsv
+help:
+  format: markdown
+  content: Extracts the rank-N largest Foldseek cluster by unique member count. Used to extract GPU-branch FS_001 from Step
+    5.

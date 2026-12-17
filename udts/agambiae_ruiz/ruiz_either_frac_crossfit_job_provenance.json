@@ -1,0 +1,59 @@
+{
+  "tool_id": "ruiz_either_frac_crossfit",
+  "tool_version": null,
+  "job_id": "bbd44e69cb8906b516cf10b6962c7039",
+  "history_id": "bbd44e69cb8906b5e87b8ac73fb252a5",
+  "representative_output_hid": 577,
+  "representative_output_id": "f9cad7b01a472135e79a22bac93cab72",
+  "create_time": "2026-10-02T18:12:40.172559",
+  "params": {
+    "grid_start": "\"0.7\"",
+    "grid_stop": "\"0.95\"",
+    "grid_step": "\"0.001\"",
+    "target_mg": "\"43010\"",
+    "target_sg": "\"68576\"",
+    "chromInfo": "\"/cvmfs/data.galaxyproject.org/managed/len/ucsc/anoGam3.len\"",
+    "dbkey": "\"anoGam3\"",
+    "__input_ext": "\"input\""
+  },
+  "inputs": {
+    "mg_i1": {
+      "id": "f9cad7b01a4721357d756610489c8df9",
+      "src": "hda",
+      "uuid": "12fd3186-194b-41e4-aff6-5ed8aabe4748"
+    },
+    "mg_i2": {
+      "id": "f9cad7b01a472135afe64de755f5d06b",
+      "src": "hda",
+      "uuid": "c75afcc8-da48-4361-b7fe-cd89fdc26674"
+    },
+    "sg_i1": {
+      "id": "f9cad7b01a47213517de2b7c6236bd89",
+      "src": "hda",
+      "uuid": "f4ba35cd-9a4c-49fe-a2d0-54cf12ebbd85"
+    },
+    "sg_i2": {
+      "id": "f9cad7b01a472135b7e3c2eb2ae188c7",
+      "src": "hda",
+      "uuid": "7ec943c0-4dc2-4a84-9946-083a77a8f93e"
+    }
+  },
+  "outputs": {
+    "curves": {
+      "id": "f9cad7b01a47213548d64c5c12e7def9",
+      "src": "hda",
+      "uuid": "75ce4ad3-5671-4fab-ac58-39aa0fd73cbc"
+    },
+    "summary": {
+      "id": "f9cad7b01a472135537682cf5ff756f1",
+      "src": "hda",
+      "uuid": "7ff8b81a-0ca1-40ba-913d-3d321aab8d37"
+    },
+    "report": {
+      "id": "f9cad7b01a472135e79a22bac93cab72",
+      "src": "hda",
+      "uuid": "9694afdf-a420-4324-8ade-9991d6e6bc84"
+    }
+  },
+  "command_line": "set -euo pipefail\n\ncat > either_frac_crossfit.py <<'PYEOF'\nimport sys\nfrom collections import defaultdict\n\nmg_i1_path, mg_i2_path, sg_i1_path, sg_i2_path = sys.argv[1:5]\ngrid_start = float(sys.argv[5])\ngrid_stop = float(sys.argv[6])\ngrid_step = float(sys.argv[7])\ntarget_mg = int(float(sys.argv[8]))\ntarget_sg = int(float(sys.argv[9]))\n\n\ndef read_bed(path):\n    rows = []\n    with open(path) as fh:\n        for line in fh:\n            if not line.strip():\n                continue\n            if line.startswith(\"#\") or line.startswith(\"track\") or line.startswith(\"browser\"):\n                continue\n            p = line.rstrip(\"\\n\").split(\"\\t\")\n            start = int(float(p[1]))\n            end = int(float(p[2]))\n            name = p[3] if len(p) > 3 else \"\"\n            rows.append((p[0], start, end, end - start, name))\n    return rows\n\n\ndef index_by_chrom(rows):\n    by = defaultdict(list)\n    for chrom, start, end, length, _name in rows:\n        by[chrom].append((start, end, length))\n    for chrom in by:\n        by[chrom].sort()\n    return by\n\n\ndef best_either_frac(query_rows, target_rows):\n    \"\"\"For each query peak, the best 'either fraction' against any overlapping\n    target peak: max over overlaps of max(ov/len(query), ov/len(target)).\"\"\"\n    by = index_by_chrom(target_rows)\n    vals = []\n    for chrom, start, end, length, _name in query_rows:\n        best = 0.0\n        for tstart, tend, tlength in by.get(chrom, ()): \n            if tstart >= end:\n                break\n            if tend <= start:\n                continue\n            ov = min(end, tend) - max(start, tstart)\n            if ov > 0:\n                if length > 0 and ov / length > best:\n                    best = ov / length\n                if tlength > 0 and ov / tlength > best:\n                    best = ov / tlength\n        vals.append(best)\n    return vals\n\n\ndef thresholds(start, stop, step):\n    vals = []\n    i = 0\n    while True:\n        v = round(start + i * step, 3)\n        if v > stop + 1e-12:\n            break\n        vals.append(v)\n        i += 1\n    return vals\n\n\ndef curve_for_pair(rows_i1, rows_i2, grid):\n    frac_i1 = best_either_frac(rows_i1, rows_i2)\n    frac_i2 = best_either_frac(rows_i2, rows_i1)\n    curve = []\n    for thr in grid:\n        count_i1 = sum(1 for v in frac_i1 if v >= thr)\n        count_i2 = sum(1 for v in frac_i2 if v >= thr)\n        curve.append((thr, count_i1 + count_i2, count_i1, count_i2))\n    return curve\n\n\ndef best_fit(curve, target):\n    return min(curve, key=lambda row: (abs(row[1] - target), row[0]))\n\n\ndef lookup_count(curve, thr):\n    for row in curve:\n        if abs(row[0] - thr) < 1e-12:\n            return row\n    raise KeyError(thr)\n\n\ndef err_pct(count, target):\n    return 100.0 * abs(count - target) / target if target else 0.0\n\n\ngrid = thresholds(grid_start, grid_stop, grid_step)\nmg_i1 = read_bed(mg_i1_path)\nmg_i2 = read_bed(mg_i2_path)\nsg_i1 = read_bed(sg_i1_path)\nsg_i2 = read_bed(sg_i2_path)\n\ncurve_mg = curve_for_pair(mg_i1, mg_i2, grid)\ncurve_sg = curve_for_pair(sg_i1, sg_i2, grid)\n\nbest_mg = best_fit(curve_mg, target_mg)\nbest_sg = best_fit(curve_sg, target_sg)\nsg_at_mg = lookup_count(curve_sg, best_mg[0])\nmg_at_sg = lookup_count(curve_mg, best_sg[0])\n\nwith open(\"crossfit_curves.tsv\", \"w\") as out:\n    out.write(\"tissue\\tthreshold\\tshared_count\\tshared_i1\\tshared_i2\\n\")\n    for tissue, curve in ((\"midgut\", curve_mg), (\"salivary_gland\", curve_sg)):\n        for thr, total, i1, i2 in curve:\n            out.write(f\"{tissue}\\t{thr:.3f}\\t{total}\\t{i1}\\t{i2}\\n\")\n\nsummary_rows = [\n    (\"midgut\", best_mg, target_mg, \"salivary_gland\", sg_at_mg, target_sg),\n    (\"salivary_gland\", best_sg, target_sg, \"midgut\", mg_at_sg, target_mg),\n]\nwith open(\"crossfit_summary.tsv\", \"w\") as out:\n    out.write(\"fit_tissue\\tbest_thr\\tfit_count\\tfit_target\\tfit_err_pct\\ttransfer_tissue\\ttransfer_count\\ttransfer_target\\ttransfer_err_pct\\n\")\n    for fit_tissue, fit_row, fit_target, transfer_tissue, transfer_row, transfer_target in summary_rows:\n        out.write(\n            f\"{fit_tissue}\\t{fit_row[0]:.3f}\\t{fit_row[1]}\\t{fit_target}\\t{err_pct(fit_row[1], fit_target):.6f}\\t\"\n            f\"{transfer_tissue}\\t{transfer_row[1]}\\t{transfer_target}\\t{err_pct(transfer_row[1], transfer_target):.6f}\\n\"\n        )\n\n\ndef band(error):\n    if error <= 5.0:\n        return \"supported\"\n    if error <= 10.0:\n        return \"inconclusive\"\n    return \"not supported\"\n\ntransfer_errors = [err_pct(sg_at_mg[1], target_sg), err_pct(mg_at_sg[1], target_mg)]\nif all(e <= 5.0 for e in transfer_errors):\n    overall = \"TRANSFER SUPPORTED\"\nelif any(e > 10.0 for e in transfer_errors):\n    overall = \"TRANSFER NOT SUPPORTED\"\nelse:\n    overall = \"TRANSFER INCONCLUSIVE\"\n\nwith open(\"crossfit_report.md\", \"w\") as out:\n    out.write(\"# either_frac cross-tissue validation report\\n\\n\")\n    out.write(\"## Pre-registered interpretation bands\\n\\n\")\n    out.write(\"Primary endpoint: cross-applied count error, both directions, defined as `|transfer_count - published_total| / published_total`.\\n\\n\")\n    out.write(\"- Transfer supported: both directions <= 5% error.\\n\")\n    out.write(\"- Inconclusive: either direction > 5% and <= 10% error.\\n\")\n    out.write(\"- Transfer not supported: either direction > 10% error.\\n\")\n    out.write(\"- Secondary endpoint: `|thr_MG - thr_SG|`, descriptive only.\\n\")\n    out.write(\"- Both directions are reported regardless of outcome; no post-hoc band adjustment.\\n\")\n    out.write(\"- The midgut-only best-fit threshold was effectively known in advance from the existing sweep table; the salivary-gland-only best-fit threshold and both transfer counts were the blind quantities.\\n\\n\")\n    out.write(\"## Summary\\n\\n\")\n    out.write(\"| Fit tissue | Best threshold | Fit count | Fit target | Fit error % | Transfer tissue | Transfer count | Transfer target | Transfer error % | Direction verdict |\\n\")\n    out.write(\"| --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | --- |\\n\")\n    for fit_tissue, fit_row, fit_target, transfer_tissue, transfer_row, transfer_target in summary_rows:\n        terr = err_pct(transfer_row[1], transfer_target)\n        out.write(\n            f\"| {fit_tissue} | {fit_row[0]:.3f} | {fit_row[1]} | {fit_target} | {err_pct(fit_row[1], fit_target):.6f} | \"\n            f\"{transfer_tissue} | {transfer_row[1]} | {transfer_target} | {terr:.6f} | {band(terr)} |\\n\"\n        )\n    out.write(\"\\n\")\n    out.write(f\"Secondary endpoint: `|thr_MG - thr_SG| = {abs(best_mg[0] - best_sg[0]):.3f}`; prior joint fit threshold was 0.851.\\n\\n\")\n    out.write(f\"Overall verdict: **{overall}**.\\n\")\nPYEOF\n\npython3 either_frac_crossfit.py \\\n  '/jetstream2/scratch/main/jobs/80232264/inputs/dataset_12fd3186-194b-41e4-aff6-5ed8aabe4748.dat' '/jetstream2/scratch/main/jobs/80232264/inputs/dataset_c75afcc8-da48-4361-b7fe-cd89fdc26674.dat' \\\n  '/jetstream2/scratch/main/jobs/80232264/inputs/dataset_f4ba35cd-9a4c-49fe-a2d0-54cf12ebbd85.dat' '/jetstream2/scratch/main/jobs/80232264/inputs/dataset_7ec943c0-4dc2-4a84-9946-083a77a8f93e.dat' \\\n  '0.7' '0.95' '0.001' \\\n  '43010' '68576'"
+}

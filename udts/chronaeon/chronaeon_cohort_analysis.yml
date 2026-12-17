@@ -1,0 +1,232 @@
+class: GalaxyUserTool
+id: chronaeon_cohort_analysis
+name: ChronAeon Cohort Dating, AutoClock, and Diagnostics
+version: 3.2.2
+description: Tree-free molecular clock calibration (Date OLS, Splines, LOOCV, nonlinear clocks), AutoClock spectral deconvolution,
+  and 4-panel diagnostic figure with fault-tolerant logging
+container: quay.io/biocontainers/chronaeon:0.1.1--pyhdfd78af_0
+shell_command: |
+  set -eu
+  # Preserve the failing status while making captured logs visible in Galaxy stderr.
+  trap 'status=$?; if [ "$status" -ne 0 ] && [ -f analysis.log ]; then cat analysis.log >&2; fi; exit "$status"' 0
+  # Create symlinks with explicit extensions required by ChronAeon parsers
+  ln -sf '$(inputs.alignment.path)' alignment.fasta
+  ln -sf '$(inputs.dates.path)' dates.csv
+  ln -sf '$(inputs.metadata.path)' metadata.json
+  ln -sf '$(inputs.provenance.path)' provenance.json
+
+  : > analysis.log
+
+  {
+    echo "=== INPUT JSON VALIDATION ==="
+    python3 - <<'CHECK_INPUTS'
+  import json
+  from pathlib import Path
+  for name in ("metadata.json", "provenance.json"):
+      value = json.loads(Path(name).read_text())
+      if not isinstance(value, dict) or not value:
+          raise ValueError(f"{name}: expected a nonempty JSON object")
+  CHECK_INPUTS
+    echo "=== RESOURCE AUDIT ==="
+    echo "GALAXY_SLOTS: ${GALAXY_SLOTS:-1}"
+    echo "GALAXY_MEMORY_MB: ${GALAXY_MEMORY_MB:-unknown}"
+    echo "CUDA_VISIBLE_DEVICES: ${CUDA_VISIBLE_DEVICES:-}"
+    echo "NVIDIA_VISIBLE_DEVICES: ${NVIDIA_VISIBLE_DEVICES:-}"
+    python3 -c "import torch; print('Torch CUDA available:', torch.cuda.is_available()); print('Device count:', torch.cuda.device_count() if torch.cuda.is_available() else 0)"
+
+    export OMP_NUM_THREADS=${GALAXY_SLOTS:-1}
+    export OPENBLAS_NUM_THREADS=${GALAXY_SLOTS:-1}
+    export MKL_NUM_THREADS=${GALAXY_SLOTS:-1}
+    export NUMEXPR_NUM_THREADS=${GALAXY_SLOTS:-1}
+
+    echo ""
+    echo "=== 1. CHRONAEON DATE (TREE-FREE TN93, LOOCV, NONLINEAR CLOCKS) ==="
+    python3 -m chronaeon.cli date -a alignment.fasta -d dates.csv --strain-col taxon_id --date-col decimal_year --no-tree --distance-mode tn93 --method ols --cpu --loocv --nonlinear-clocks -o chronaeon_dating.json -c chronaeon_dating.csv
+
+    echo ""
+    echo "=== 2. CHRONAEON AUTOCLOCK (SPECTRAL MULTI-CLOCK DECONVOLUTION) ==="
+    python3 -m chronaeon.cli autoclock -a alignment.fasta -d dates.csv --strain-col taxon_id --date-col decimal_year --manifold tn93 --device cpu -k 6 --output-dir clock_communities -o autoclock_results.json -c autoclock_classified_metadata.csv
+
+    echo ""
+    echo "=== 3. 4-PANEL PUBLICATION DIAGNOSTICS & RECONCILIATION ==="
+    python3 generate_diagnostics.py chronaeon_dating.json chronaeon_dating.csv autoclock_results.json autoclock_classified_metadata.csv metadata.json provenance.json chronaeon_diagnostics.png study_report.json
+
+    echo ""
+    echo "=== REQUIRED OUTPUT VALIDATION ==="
+    python3 - <<'CHECK_OUTPUTS'
+  import csv
+  import json
+  from pathlib import Path
+  required = ("chronaeon_dating.json", "chronaeon_dating.csv", "autoclock_results.json", "autoclock_classified_metadata.csv", "chronaeon_diagnostics.png", "study_report.json")
+  for name in required:
+      p = Path(name)
+      if not p.is_file() or p.stat().st_size == 0:
+          raise ValueError(f"Missing or empty required output: {name}")
+      if p.suffix == ".json":
+          value = json.loads(p.read_text())
+          if not isinstance(value, dict) or not value:
+              raise ValueError(f"{name}: expected a nonempty JSON object")
+      elif p.suffix == ".csv":
+          with p.open(newline="") as handle:
+              rows = csv.reader(handle)
+              header = next(rows, None)
+              row = next(rows, None)
+          if not header or not row or len(header) != len(row):
+              raise ValueError(f"{name}: missing header/data row or inconsistent columns")
+      elif p.suffix == ".png":
+          data = p.read_bytes()
+          if not data.startswith(b"\x89PNG\r\n\x1a\n") or not data.endswith(b"\x00\x00\x00\x00IEND\xaeB`\x82"):
+              raise ValueError(f"{name}: missing PNG signature or end chunk")
+  print("Required output files passed structural checks; scientific interpretation still requires verification.")
+  CHECK_OUTPUTS
+
+    echo "=== 4. WORKDIR CONTENTS ==="
+    ls -lh
+  } > analysis.log 2>&1
+configfiles:
+- content: "import os\nimport json\nimport csv\nimport math\nimport matplotlib\nmatplotlib.use('Agg')\nimport matplotlib.pyplot\
+    \ as plt\nimport numpy as np\n\ndef generate_cohort_diagnostics(dating_json_path, dating_csv_path, autoclock_json_path,\
+    \ autoclock_csv_path, metadata_json_path, prov_json_path, output_png_path, output_report_path):\n    with open(dating_json_path)\
+    \ as f:\n        dj = json.load(f)\n    with open(autoclock_json_path) as f:\n        ac = json.load(f)\n    with open(metadata_json_path)\
+    \ as f:\n        meta = json.load(f)\n    with open(prov_json_path) as f:\n        prov = json.load(f)\n        \n   \
+    \ dating_rows = []\n    with open(dating_csv_path, newline=\"\") as f:\n        reader = csv.DictReader(f)\n        for\
+    \ r in reader:\n            dating_rows.append(r)\n            \n    comm_map = {}\n    if os.path.exists(autoclock_csv_path):\n\
+    \        with open(autoclock_csv_path, newline=\"\") as f:\n            reader = csv.DictReader(f)\n            for r\
+    \ in reader:\n                tid = r.get(\"id\") or r.get(\"strain\") or r.get(\"taxon_id\") or r.get(\"taxon\")\n  \
+    \              comm = r.get(\"inferred_clock_community\") or r.get(\"community\") or 0\n                if tid:\n    \
+    \                try:\n                        comm_map[tid] = int(comm)\n                    except ValueError:\n   \
+    \                     comm_map[tid] = 0\n\n    study_id = meta.get(\"study_id\", \"study\")\n    pathogen = meta.get(\"\
+    organism\", study_id)\n    beast_comp = meta.get(\"beast_comparator\", {})\n    b_tmrca = beast_comp.get(\"tmrca\")\n\
+    \    b_ci_lower = beast_comp.get(\"ci_lower\")\n    b_ci_upper = beast_comp.get(\"ci_upper\")\n    b_rate = beast_comp.get(\"\
+    rate\")\n    \n    c_tmrca = dj.get(\"t_mrca\")\n    c_ci = dj.get(\"ci_mrca\") or []\n    c_mu = dj.get(\"mu\", 0.0)\n\
+    \    c_model = dj.get(\"active_model\", \"ols\").upper()\n    \n    c_r2 = dj.get(\"r2\")\n    if c_r2 is None:\n    \
+    \    c_r2 = dj.get(\"ols\", {}).get(\"r2\") or dj.get(\"spline\", {}).get(\"r2\", 0.0)\n        \n    loocv_info = dj.get(\"\
+    loocv\") or {}\n    \n    concordance = \"INCONCLUSIVE\"\n    concordance_details = \"\"\n    if b_tmrca is not None and\
+    \ c_tmrca is not None:\n        diff_years = abs(c_tmrca - b_tmrca)\n        overlap = False\n        if b_ci_lower is\
+    \ not None and b_ci_upper is not None and len(c_ci) == 2:\n            if not (c_ci[1] < b_ci_lower or c_ci[0] > b_ci_upper):\n\
+    \                overlap = True\n        if diff_years < 1.0 or overlap:\n            concordance = \"CONCORDANT\"\n \
+    \           concordance_details = f\"Tree-free root height ({c_tmrca:.2f} CE) is concordant with published BEAST posterior\
+    \ ({b_tmrca:.2f} CE). Diff = {diff_years:.2f} yr.\"\n        else:\n            concordance = \"DISCORDANT\"\n       \
+    \     concordance_details = f\"Tree-free root height ({c_tmrca:.2f} CE) deviates from published BEAST point estimate ({b_tmrca:.2f}\
+    \ CE) by {diff_years:.2f} yr.\"\n    else:\n        concordance = \"NO_COMPARATOR\"\n        concordance_details = \"\
+    Published BEAST comparator estimate not available for numerical comparison.\"\n\n    taxa = []\n    dates = []\n    divs\
+    \ = []\n    loocv_errs_days = []\n    comms = []\n    outliers = []\n    \n    for r in dating_rows:\n        tid = r.get(\"\
+    strain\") or r.get(\"taxon\") or r.get(\"taxon_id\")\n        taxa.append(tid)\n        t_val = float(r.get(\"sampling_date\"\
+    ) or r.get(\"decimal_year\") or r.get(\"date\") or 0.0)\n        d_val = float(r.get(\"root_divergence\") or r.get(\"\
+    divergence\") or r.get(\"dist\") or 0.0)\n        \n        err_days = 0.0\n        if r.get(\"loocv_error_days\") not\
+    \ in (None, \"\"):\n            err_days = float(r[\"loocv_error_days\"])\n        elif r.get(\"temporal_residual\") not\
+    \ in (None, \"\"):\n            err_days = float(r[\"temporal_residual\"]) * 365.25\n        elif r.get(\"divergence_residual\"\
+    ) not in (None, \"\") and c_mu > 0:\n            err_days = (float(r[\"divergence_residual\"]) / c_mu) * 365.25\n    \
+    \        \n        is_out = r.get(\"is_outlier\", \"false\").lower() in (\"true\", \"1\")\n        dates.append(t_val)\n\
+    \        divs.append(d_val)\n        loocv_errs_days.append(err_days)\n        outliers.append(is_out)\n        comms.append(comm_map.get(tid,\
+    \ 0))\n\n    dates = np.array(dates)\n    divs = np.array(divs)\n    loocv_errs_days = np.array(loocv_errs_days)\n   \
+    \ comms = np.array(comms)\n    \n    mae_days = loocv_info.get(\"tip_mae_days\")\n    if mae_days is None or math.isnan(mae_days)\
+    \ or mae_days == 0.0:\n        mae_days = float(np.mean(np.abs(loocv_errs_days))) if len(loocv_errs_days) > 0 else 0.0\n\
+    \        \n    rmse_days = loocv_info.get(\"tip_rmse_days\")\n    if rmse_days is None or math.isnan(rmse_days) or rmse_days\
+    \ == 0.0:\n        rmse_days = float(np.sqrt(np.mean(loocv_errs_days**2))) if len(loocv_errs_days) > 0 else 0.0\n\n  \
+    \  fig, axes = plt.subplots(2, 2, figsize=(14, 10))\n    plt.subplots_adjust(hspace=0.3, wspace=0.25)\n    \n    colors\
+    \ = ['#2563eb', '#059669', '#d97706', '#dc2626', '#7c3aed', '#db2777']\n    \n    ax1 = axes[0, 0]\n    for k in np.unique(comms):\n\
+    \        mask = (comms == k)\n        c = colors[int(k) % len(colors)]\n        ax1.scatter(dates[mask], divs[mask], c=c,\
+    \ alpha=0.75, s=35, label=f\"Community {k}\")\n    \n    if len(dates) > 1 and c_mu > 0 and c_tmrca:\n        x_grid =\
+    \ np.linspace(c_tmrca, max(dates), 100)\n        y_grid = c_mu * (x_grid - c_tmrca)\n        ax1.plot(x_grid, y_grid,\
+    \ 'k--', lw=2, label=f\"Fit ({c_model}) mu={c_mu:.2e}\")\n    if b_tmrca is not None:\n        ax1.axvline(b_tmrca, color='crimson',\
+    \ ls=':', lw=2, label=f\"BEAST tMRCA ({b_tmrca:.1f})\")\n    ax1.set_xlabel(\"Sampling Date (Decimal Year)\", fontsize=11)\n\
+    \    ax1.set_ylabel(\"Divergence from Root (TN93 subs/site)\", fontsize=11)\n    ax1.set_title(\"Panel A: Continuous Manifold\
+    \ Clock Regression\", fontsize=12, fontweight='bold')\n    ax1.grid(True, alpha=0.3)\n    ax1.legend(fontsize=9, loc='upper\
+    \ left')\n\n    ax2 = axes[0, 1]\n    n_bins = min(25, max(7, len(loocv_errs_days)//3))\n    ax2.hist(loocv_errs_days,\
+    \ bins=n_bins, color='#4f46e5', edgecolor='black', alpha=0.7)\n    ax2.axvline(0, color='crimson', lw=1.5, ls='--')\n\
+    \    ax2.set_xlabel(\"Tip Date Prediction Error (Days)\", fontsize=11)\n    ax2.set_ylabel(\"Number of Isolates\", fontsize=11)\n\
+    \    ax2.set_title(f\"Panel B: LOOCV Prediction Accuracy (MAE = {mae_days:.1f} days, RMSE = {rmse_days:.1f} d)\", fontsize=12,\
+    \ fontweight='bold')\n    ax2.grid(True, alpha=0.3)\n\n    ax3 = axes[1, 0]\n    unique_k, counts = np.unique(comms, return_counts=True)\n\
+    \    bar_cols = [colors[int(k) % len(colors)] for k in unique_k]\n    ax3.bar([f\"Comm {k}\" for k in unique_k], counts,\
+    \ color=bar_cols, edgecolor='black', alpha=0.8)\n    ax3.set_ylabel(\"Taxon Count\", fontsize=11)\n    ax3.set_title(f\"\
+    Panel C: AutoClock Communities (K* = {len(unique_k)})\", fontsize=12, fontweight='bold')\n    ax3.grid(True, alpha=0.3,\
+    \ axis='y')\n\n    ax4 = axes[1, 1]\n    ax4.axis('off')\n    summary_text = (\n        f\"STUDY SUMMARY: {study_id}\\\
+    \\n\"\n        f\"Pathogen: {pathogen}\\\\n\"\n        f\"Sequences (N): {len(taxa)} | Timespan: {min(dates):.2f} - {max(dates):.2f}\
+    \ CE\\\\n\\\\n\"\n        f\"TREE-FREE INFERENCE (ChronAeon):\\\\n\"\n        f\"  - Model: {c_model}\\\\n\"\n       \
+    \ f\"  - Inferred Root (tMRCA): {c_tmrca:.2f} CE\\\\n\"\n        f\"  - 95% Fieller CI: [{c_ci[0]:.2f}, {c_ci[1]:.2f}]\
+    \ CE\\\\n\"\n        f\"  - Evolutionary Rate: {c_mu:.2e} subs/site/yr\\\\n\"\n        f\"  - Root-to-Tip R2: {c_r2:.4f}\\\
+    \\n\"\n        f\"  - Out-of-Sample LOOCV MAE: {mae_days:.1f} days ({rmse_days:.1f} RMSE)\\\\n\\\\n\"\n        f\"PUBLISHED\
+    \ BEAST BASELINE:\\\\n\"\n        f\"  - BEAST Model: {beast_comp.get('model', 'N/A')}\\\\n\"\n        f\"  - Published\
+    \ tMRCA: {b_tmrca} CE\\\\n\"\n        f\"  - Published 95% HPD: [{b_ci_lower}, {b_ci_upper}] CE\\\\n\"\n        f\"  -\
+    \ Published Rate: {b_rate}\\\\n\\\\n\"\n        f\"CONCORDANCE STATUS: {concordance}\\\\n\"\n        f\"{concordance_details}\"\
+    \n    )\n    ax4.text(0.05, 0.95, summary_text, transform=ax4.transAxes, fontsize=10.5,\n             verticalalignment='top',\
+    \ fontfamily='monospace',\n             bbox=dict(boxstyle='round,pad=0.8', facecolor='#f8fafc', edgecolor='#cbd5e1'))\n\
+    \n    plt.suptitle(f\"ChronAeon Molecular Clock Benchmark: {study_id} ({pathogen})\", fontsize=14, fontweight='bold')\n\
+    \    plt.savefig(output_png_path, dpi=300, bbox_inches='tight')\n    plt.close()\n\n    report = {\n        \"study_id\"\
+    : study_id,\n        \"pathogen\": pathogen,\n        \"taxa_count\": len(taxa),\n        \"timespan_range\": [float(min(dates)),\
+    \ float(max(dates))] if len(dates) > 0 else [],\n        \"timespan_years\": float(max(dates) - min(dates)) if len(dates)\
+    \ > 0 else 0.0,\n        \"chronaeon_inference\": {\n            \"active_model\": c_model,\n            \"tmrca\": c_tmrca,\n\
+    \            \"ci_95\": c_ci,\n            \"rate_mu\": c_mu,\n            \"r2\": c_r2,\n            \"loocv_mae_days\"\
+    : mae_days,\n            \"loocv_rmse_days\": rmse_days\n        },\n        \"beast_comparator\": beast_comp,\n     \
+    \   \"concordance\": {\n            \"status\": concordance,\n            \"details\": concordance_details,\n        \
+    \    \"tmrca_difference_years\": round(abs(c_tmrca - b_tmrca), 4) if (b_tmrca and c_tmrca) else None\n        }\n    }\n\
+    \    with open(output_report_path, \"w\") as f:\n        json.dump(report, f, indent=2)\n\nif __name__ == \"__main__\"\
+    :\n    import sys\n    generate_cohort_diagnostics(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6],\
+    \ sys.argv[7], sys.argv[8])\n"
+  filename: generate_diagnostics.py
+inputs:
+- name: alignment
+  label: Aligned FASTA
+  type: data
+  format:
+  - fasta
+- name: dates
+  label: Sampling Dates CSV (taxon_id,decimal_year)
+  type: data
+  format:
+  - csv
+- name: metadata
+  label: Cohort Metadata JSON (with Published Comparator)
+  type: data
+  format:
+  - json
+- name: provenance
+  label: Cohort Provenance JSON
+  type: data
+  format:
+  - json
+outputs:
+- name: dating_json
+  label: ChronAeon Dating JSON
+  type: data
+  format: json
+  from_work_dir: chronaeon_dating.json
+- name: dating_csv
+  label: ChronAeon Dating Taxa CSV
+  type: data
+  format: csv
+  from_work_dir: chronaeon_dating.csv
+- name: autoclock_json
+  label: ChronAeon AutoClock JSON
+  type: data
+  format: json
+  from_work_dir: autoclock_results.json
+- name: autoclock_csv
+  label: ChronAeon AutoClock Classified Metadata CSV
+  type: data
+  format: csv
+  from_work_dir: autoclock_classified_metadata.csv
+- name: diagnostics_png
+  label: ChronAeon 4-Panel Diagnostics PNG
+  type: data
+  format: png
+  from_work_dir: chronaeon_diagnostics.png
+- name: study_report
+  label: ChronAeon Study Evaluation & Concordance Report
+  type: data
+  format: json
+  from_work_dir: study_report.json
+- name: analysis_log
+  label: ChronAeon Analysis Log
+  type: data
+  format: txt
+  from_work_dir: analysis.log
+help:
+  format: markdown
+  content: |-
+    ### ChronAeon Cohort Dating, AutoClock, and Diagnostics
+
+    Runs tree-free continuous manifold molecular clock calibration (OLS, Natural Splines, Nonlinear clocks), out-of-sample Leave-One-Out Cross-Validation (LOOCV), AutoClock graph Laplacian community deconvolution, and produces a publication-grade 4-panel diagnostic figure reconciled against published BEAST baselines.
+
+    Execution stops on the first failed analysis stage and reports its nonzero exit status. Input metadata/provenance JSON is checked before inference. Required JSON/CSV/PNG outputs must be nonempty and structurally valid. These checks do not establish scientific correctness or repair older failed collection elements.

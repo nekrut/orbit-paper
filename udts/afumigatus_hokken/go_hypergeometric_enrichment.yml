@@ -1,0 +1,560 @@
+citations: null
+class: GalaxyUserTool
+configfiles:
+- content: |
+    import csv
+    import math
+    import re
+    from collections import defaultdict, deque
+
+    # v1.0.1 fix: GAF column-11 (DB_Object_Synonym) AFUA_-style systematic locus tag,
+    # e.g. "AFUA_8G00390" or the shorthand-for-two-loci form "AFUA_8G00390/400".
+    SYSTEMATIC_TAG_RE = re.compile(r"^AFUA_(\d+)([A-Za-z])(\d+)(?:/(\d+))?$")
+
+
+    def systematic_tags(token):
+        """Return canonical AFUA_<chr><letter><locus> tag(s) found in one synonym token."""
+        m = SYSTEMATIC_TAG_RE.match(token)
+        if not m:
+            return []
+        chrom, letter, locus1, locus2 = m.groups()
+        tags = [f"AFUA_{chrom}{letter.upper()}{locus1}"]
+        if locus2:
+            tags.append(f"AFUA_{chrom}{letter.upper()}{locus2.zfill(len(locus1))}")
+        return tags
+
+    STUDY_PATH = "$(inputs.study.path)"
+    GO_OBO = "$(inputs.go_ontology_file.path)"
+    GO_ANNOTATION = "$(inputs.go_annotation_reference.path)"
+    CUTOFF = $(inputs.cutoff)
+    CORRECTION = "$(inputs.correction)"
+    SINGLETONS = "$(inputs.singletons)".strip().lower() == "true"
+    RELATIONS = "$(inputs.relations)".strip().lower() == "true"
+
+    NAMESPACE_TO_DOMAIN = {
+        "molecular_function": "MF",
+        "biological_process": "BP",
+        "cellular_component": "CC",
+    }
+    OUT_PATHS = {"MF": "mf_result.tsv", "BP": "bp_result.tsv", "CC": "cc_result.tsv"}
+
+
+    def parse_obo(path):
+        """Return (parents: {term: set(parent_term)}, namespace: {term: str}, name: {term: str})."""
+        parents = defaultdict(set)
+        namespace = {}
+        name = {}
+        current_id = None
+        in_term = False
+        obsolete = set()
+        with open(path) as fh:
+            for line in fh:
+                line = line.rstrip("\n")
+                if line == "[Term]":
+                    in_term = True
+                    current_id = None
+                    continue
+                if line.startswith("[") and line != "[Term]":
+                    in_term = False
+                    continue
+                if not in_term:
+                    continue
+                if line.startswith("id: "):
+                    current_id = line[4:].strip()
+                    parents.setdefault(current_id, set())
+                elif line.startswith("name: ") and current_id:
+                    name[current_id] = line[6:].strip()
+                elif line.startswith("namespace: ") and current_id:
+                    namespace[current_id] = line[len("namespace: "):].strip()
+                elif line.startswith("is_a: ") and current_id:
+                    target = line[6:].split("!")[0].strip()
+                    parents[current_id].add(target)
+                elif line.startswith("relationship: part_of ") and current_id:
+                    rest = line[len("relationship: part_of "):].split("!")[0].strip()
+                    parents[current_id].add(rest)
+                elif line.startswith("is_obsolete: true") and current_id:
+                    obsolete.add(current_id)
+        for term in obsolete:
+            parents.pop(term, None)
+            namespace.pop(term, None)
+            name.pop(term, None)
+        return parents, namespace, name
+
+
+    def ancestors_of(term, parents, cache):
+        if term in cache:
+            return cache[term]
+        seen = {term}
+        queue = deque([term])
+        while queue:
+            node = queue.popleft()
+            for p in parents.get(node, ()):
+                if p not in seen:
+                    seen.add(p)
+                    queue.append(p)
+        cache[term] = seen
+        return seen
+
+
+    def parse_annotation(path):
+        """Gene/protein-id -> GO-term-set mapping.
+
+        For a real GAF (>=15 columns), indexes each row under BOTH (a) the primary
+        DB_Object_ID (column 2 / fields[1], typically a UniProt accession) and (b) any
+        AFUA_-looking systematic locus tag found among column 11's (DB_Object_Synonym,
+        fields[10]) pipe-delimited synonyms -- v1.0.1 fix, see systematic_tags() above.
+        This lets an AFUA_-convention study gene list (this workflow's own gene-ID
+        convention) resolve real GO annotations via the synonym cross-reference, with no
+        separate ID-crosswalk step needed elsewhere in the pipeline. For a plain
+        two-column gene/GO-id table, only the single gene-id column is used (no synonym
+        column exists in that shape).
+        """
+        gene_to_terms = defaultdict(set)
+        with open(path) as fh:
+            for line in fh:
+                line = line.rstrip("\n")
+                if not line or line.startswith("!"):
+                    continue
+                fields = line.split("\t")
+                if len(fields) >= 15:
+                    gene = fields[1]
+                    go_id = fields[4]
+                    synonym_field = fields[10] if len(fields) > 10 else ""
+                elif len(fields) >= 2:
+                    gene, go_id = fields[0], fields[1]
+                    synonym_field = ""
+                else:
+                    continue
+                if not go_id.startswith("GO:"):
+                    continue
+                gene_to_terms[gene].add(go_id)
+                if synonym_field:
+                    for token in synonym_field.split("|"):
+                        token = token.strip()
+                        if not token:
+                            continue
+                        for tag in systematic_tags(token):
+                            gene_to_terms[tag].add(go_id)
+        return gene_to_terms
+
+
+    def load_gene_list(path):
+        genes = []
+        with open(path) as fh:
+            for line in fh:
+                gene = line.strip()
+                if gene:
+                    genes.append(gene)
+        return genes
+
+
+    def propagate(gene_to_terms, parents, relations):
+        if not relations:
+            return gene_to_terms
+        cache = {}
+        out = defaultdict(set)
+        for gene, terms in gene_to_terms.items():
+            expanded = set()
+            for t in terms:
+                expanded |= ancestors_of(t, parents, cache)
+            out[gene] = expanded
+        return out
+
+
+    def log_comb(n, k):
+        if k < 0 or k > n or n < 0:
+            return float("-inf")
+        return math.lgamma(n + 1) - math.lgamma(k + 1) - math.lgamma(n - k + 1)
+
+
+    def hypergeom_sf(k, population_n, population_count, study_n):
+        """P(X >= k) for X ~ Hypergeometric(population_n, population_count, study_n)."""
+        if k <= 0:
+            return 1.0
+        top = min(population_count, study_n)
+        if k > top:
+            return 0.0
+        log_denom = log_comb(population_n, study_n)
+        log_terms = []
+        for i in range(k, top + 1):
+            lt = log_comb(population_count, i) + log_comb(population_n - population_count, study_n - i) - log_denom
+            log_terms.append(lt)
+        m = max(log_terms)
+        total = sum(math.exp(t - m) for t in log_terms)
+        p = math.exp(m) * total
+        return min(1.0, max(0.0, p))
+
+
+    def bh_correct(pvalues):
+        """Benjamini-Hochberg FDR correction. Returns list of corrected p-values, same order as input."""
+        m = len(pvalues)
+        if m == 0:
+            return []
+        indexed = sorted(range(m), key=lambda i: pvalues[i])
+        corrected = [0.0] * m
+        prev = 1.0
+        for rank in range(m, 0, -1):
+            i = indexed[rank - 1]
+            val = pvalues[i] * m / rank
+            val = min(val, prev, 1.0)
+            corrected[i] = val
+            prev = val
+        return corrected
+
+
+    def bonferroni_correct(pvalues):
+        m = len(pvalues)
+        return [min(1.0, p * m) for p in pvalues]
+
+
+    def correct(pvalues, method):
+        if method == "benjamini-hochberg":
+            return bh_correct(pvalues)
+        if method == "bonferroni":
+            return bonferroni_correct(pvalues)
+        return list(pvalues)
+
+
+    def main():
+        parents, namespace, name = parse_obo(GO_OBO)
+        gene_to_terms_raw = parse_annotation(GO_ANNOTATION)
+        gene_to_terms = propagate(gene_to_terms_raw, parents, RELATIONS)
+
+        population_genes = set(gene_to_terms.keys())
+        population_n = len(population_genes)
+
+        term_to_pop_genes = defaultdict(set)
+        for gene, terms in gene_to_terms.items():
+            for t in terms:
+                term_to_pop_genes[t].add(gene)
+
+        study_genes_all = load_gene_list(STUDY_PATH)
+        study_genes = [g for g in study_genes_all if g in gene_to_terms]
+        study_n = len(study_genes)
+        study_gene_set = set(study_genes)
+
+        term_to_study_genes = defaultdict(set)
+        for gene in study_genes:
+            for t in gene_to_terms.get(gene, ()):
+                term_to_study_genes[t].add(gene)
+
+        domain_rows = {"MF": [], "BP": [], "CC": []}
+        domain_pvalues = {"MF": [], "BP": [], "CC": []}
+        domain_terms = {"MF": [], "BP": [], "CC": []}
+
+        for term, study_set in term_to_study_genes.items():
+            domain = NAMESPACE_TO_DOMAIN.get(namespace.get(term))
+            if domain is None:
+                continue
+            study_count = len(study_set)
+            if not SINGLETONS and study_count <= 1:
+                continue
+            population_count = len(term_to_pop_genes.get(term, ()))
+            if population_count == 0 or study_n == 0 or population_n == 0:
+                continue
+            pvalue = hypergeom_sf(study_count, population_n, population_count, study_n)
+            domain_terms[domain].append(term)
+            domain_pvalues[domain].append(pvalue)
+            domain_rows[domain].append({
+                "term": term,
+                "name": name.get(term, ""),
+                "p_uncorrected": pvalue,
+                "study_count": study_count,
+                "study_n": study_n,
+                "population_count": population_count,
+                "population_n": population_n,
+            })
+
+        for domain in ("MF", "BP", "CC"):
+            corrected = correct(domain_pvalues[domain], CORRECTION)
+            rows = domain_rows[domain]
+            for row, p_corr in zip(rows, corrected):
+                row["p_corrected"] = p_corr
+            kept = [r for r in rows if r["p_corrected"] <= CUTOFF]
+            kept.sort(key=lambda r: r["p_corrected"])
+            with open(OUT_PATHS[domain], "w", newline="") as out:
+                writer = csv.writer(out, delimiter="\t")
+                writer.writerow([
+                    "term", "name", "p_uncorrected", "p_corrected",
+                    "study_count", "study_n", "population_count", "population_n",
+                ])
+                for r in kept:
+                    writer.writerow([
+                        r["term"], r["name"],
+                        f'{r["p_uncorrected"]:.6g}', f'{r["p_corrected"]:.6g}',
+                        r["study_count"], r["study_n"],
+                        r["population_count"], r["population_n"],
+                    ])
+
+
+    if __name__ == "__main__":
+        main()
+  eval_engine: ecmascript
+  filename: go_hypergeometric_enrichment.py
+  name: null
+container: python:3.11-slim
+description: 'Hypergeometric-test (Fisher''s-exact-equivalent) GO-term over-representation test, split into Molecular Function
+  / Biological Process / Cellular Component result tables. v1.0.2: parse_annotation also indexes GAF column-11 AFUA_ synonyms,
+  so AFUA_-convention study genes resolve to GO terms. (Local source file was stale at 1.0.0/1.0.1; live tool was already
+  at 1.0.1 from the unrelated udt-boolean-configfile-substitution-lowercase-nameerror fix -- this fix is the next version
+  after that.)'
+edam_operations: null
+edam_topics: null
+help:
+  content: |
+    **v1.0.2 fix (ledger go-annotation-reference-missing / forensic bug #2):** the real
+    go_annotation_reference GAF file (EBI UniProt-GOA, A. fumigatus taxon 330879) indexes
+    genes by UniProt accession (column 2), not this workflow's AFUA_ systematic locus tags
+    -- those appear only as pipe-delimited synonyms in column 11 (DB_Object_Synonym), e.g.
+    `af390-400|fmaD|AFUA_8G00390/400`. `parse_annotation()` now ALSO indexes each GAF row's
+    GO term under every AFUA_-looking token found in column 11 (regex
+    `^AFUA_(\d+)([A-Za-z])(\d+)(?:/(\d+))?$`, uppercased, zero-padded; the `/NNN` shorthand
+    for a second adjacent locus is expanded to its own full tag), in addition to the
+    existing primary-ID indexing -- so a study gene list using AFUA_ IDs (this workflow's
+    own convention) now resolves real GO annotations instead of matching nothing.
+
+    Authored as a Galaxy user-defined tool substitute for
+    toolshed.g2.bx.psu.edu/repos/ubi.igc/goenrichment/goenrichment v2.0.0, which the
+    `go_enrichment` step in this workflow uses but which is not installed on the
+    target usegalaxy.org instance (confirmed via live `GET /api/tools/<id>` -> 404)
+    and cannot be Tool-Shed-installed there without admin rights this account does
+    not have. This tool exists so that `go_enrichment` can be rewired (in a later
+    integration stage -- this authoring step does not itself rewire the workflow)
+    to a Galaxy User-Defined Tool registered via the Dynamic Tools API instead.
+
+    **This is a documented, simplified re-implementation of goenrichment's
+    hypergeometric-test design, not a byte-for-byte port of goenrichment's own
+    codebase or statistics library.** goenrichment's own internal implementation
+    details (exact library calls, singleton/relations handling, graph-rendering
+    code) are not available to inspect from here; what is reused is the
+    well-established general design shared by GO-term over-representation testers
+    (topGO's "classic" mode, goatools, AspGD GO Term Finder itself): a per-term
+    hypergeometric test comparing a study/foreground gene list against a
+    population/background, split by GO namespace (domain), with a multiple-test
+    correction applied within each domain.
+
+    **Algorithm:**
+
+    1. Parses the supplied GO OBO file (same format already assumed for this
+       workflow's `go_ontology_file` input) into: (a) a per-term `namespace:`
+       field (`molecular_function` -> MF, `biological_process` -> BP,
+       `cellular_component` -> CC) and (b) an `is_a` / `part_of` parent graph,
+       used only when `relations` is true (see step 3).
+    2. Parses the supplied gene-to-GO annotation file (GAF 15+ column format,
+       gene id in column 2 / GO id in column 5, or a simple two-column
+       gene/GO-id table -- same assumption already carried by the upstream
+       `go_enrichment` step's own `annotation` input) into a gene -> GO-term-set
+       mapping. This annotation file's full gene set is also used, unchanged, as
+       the **population/background** gene set -- goenrichment's own documented
+       default behavior when no separate `population` input is supplied (this
+       tool has no `population` input port at all, matching the upstream step's
+       `population` port being left unwired).
+    3. If `relations` is true, each gene's direct GO annotations are propagated
+       to all ancestor terms via the OBO `is_a` / `part_of` graph before
+       counting (so a gene annotated to a specific child term also counts toward
+       every broader ancestor term). If `relations` is false (the upstream
+       step's actual `state.relations: false`), only a gene's own directly
+       annotated terms are counted -- no ancestor propagation. This is an
+       honest, simplified reading of goenrichment's own `relations` parameter,
+       not independently verified against goenrichment's internal handling of
+       that flag.
+    4. The study/foreground gene list (one gene id per line, same shape as the
+       upstream step's `study` port) is intersected against the annotation
+       mapping. For every GO term annotated to at least one population gene
+       (after step 3's optional propagation):
+       - `study_count` = number of study-list genes annotated to that term
+       - `study_n` = total study-list genes found in the annotation mapping
+       - `population_count` = number of population (annotation-file) genes
+         annotated to that term
+       - `population_n` = total genes in the annotation mapping
+       - a one-sided hypergeometric-test p-value P(X >= study_count) is
+         computed in log-space (`math.lgamma`-based log-binomial-coefficients,
+         combined via a log-sum-exp), which is mathematically identical to a
+         one-sided Fisher's exact test on the term's 2x2 contingency table.
+         Implemented with Python's stdlib only (no scipy/numpy dependency --
+         deliberately, since the `python:3.11-slim` container this tool uses
+         does not bundle either, and this tool does not change container
+         choice from the sibling `go_term_redundancy_reduce` UDT for
+         consistency).
+    5. If `singletons` is false, terms annotated to only one study gene are
+       dropped before correction/output (mirroring goenrichment's own
+       documented `singletons` toggle name and evident intent: whether to
+       retain single-gene-supported terms). Default `true` (retain them),
+       matching the upstream step's `state.singletons: true`.
+    6. Terms are split into three separate result sets by OBO `namespace:`
+       (MF / BP / CC). Within **each domain separately**, a multiple-test
+       correction is applied across that domain's tested terms, selected via
+       `correction`: `benjamini-hochberg` (Benjamini-Hochberg FDR, the
+       standard step-up procedure with enforced monotonicity -- default,
+       matching the upstream step's `state.correction: Benjamini-Hochberg`),
+       `bonferroni` (raw p-value * number of tests, capped at 1.0), or `none`
+       (corrected p-value == raw p-value, uncorrected).
+    7. `cutoff` filters each domain's output to only terms whose **corrected**
+       p-value is <= `cutoff` (default 0.05, matching the upstream step's
+       `state.cutoff: '0.05'`). This tool documents that choice explicitly:
+       goenrichment's own wrapper XML does not specify whether its `cutoff`
+       parameter gates the raw or corrected p-value; filtering on the
+       corrected value was chosen here as the more conservative, more
+       commonly-intended reading of a significance cutoff paired with a
+       multiple-test correction option.
+    8. Each of the three output tables (`mf_result`, `bp_result`, `cc_result`)
+       has a header row and columns: `term` (GO id), `name` (GO term name,
+       from the OBO `name:` field, blank if not found), `p_uncorrected`,
+       `p_corrected`, `study_count`, `study_n`, `population_count`,
+       `population_n` -- rows sorted ascending by `p_corrected`.
+
+    **Explicit simplifications relative to goenrichment / general GO-enrichment
+    tooling, not silently made:**
+
+    - No graph/plot output. The upstream step's `state.graph: png` parameter
+      has no equivalent here -- rendering a GO-DAG enrichment graph image is
+      judged out of reasonable scope for a stdlib-only Python UDT, and is
+      dropped rather than faked. A later integration stage wiring this tool in
+      as `go_enrichment`'s replacement will need to either drop that output
+      port from the workflow or accept its absence.
+    - No scipy/statsmodels. The hypergeometric tail and Benjamini-Hochberg
+      correction are both implemented from Python's stdlib `math` module only
+      (log-gamma-based log-binomial-coefficients + log-sum-exp for the
+      hypergeometric survival function; a plain sorted-rank pass with a
+      cumulative-minimum enforcement step for BH). This is mathematically
+      standard, but has not been cross-validated numerically against
+      goenrichment's or scipy's own implementations.
+    - No GO Slim / arbitrary ontology-subset support, and no `summarize`
+      equivalent (the upstream step's `state.summarize: true` toggle, whose
+      exact effect in goenrichment's own wrapper is not documented anywhere
+      inspected in this pipeline run, has no analog here).
+    - `relations` is implemented as a simple ancestor-set propagation
+      (identical mechanism to the sibling `go_term_redundancy_reduce` UDT's
+      own OBO parsing), not goenrichment's own (unknown/unverified) internal
+      graph-propagation algorithm.
+
+    **Port-shape note for later integration (this tool does not itself rewire
+    the workflow):** this tool's `study` / `go_ontology_file` /
+    `go_annotation_reference` inputs and `mf_result` / `bp_result` /
+    `cc_result` outputs are named and shaped to be a drop-in replacement for
+    the `go_enrichment` step's existing `in: {study, go, annotation}` /
+    `out: [mf_result, bp_result, cc_result]` wiring (only the input port
+    *names* differ -- `study`/`go`/`annotation` on the shed tool vs.
+    `study`/`go_ontology_file`/`go_annotation_reference` here, chosen to match
+    this tool's own more descriptive naming convention, consistent with the
+    sibling `go_term_redundancy_reduce` UDT's `go_ontology_file` /
+    `go_annotation_reference` input names for the same two files). `cutoff`,
+    `correction`, `singletons`, and `relations` map directly onto the upstream
+    step's `state:` keys of the same name; `graph` and `summarize` have no
+    equivalent (see simplifications above) and would need to be dropped from
+    that step's `state:` block when rewired.
+  format: markdown
+id: go_hypergeometric_enrichment
+inputs:
+- format:
+  - txt
+  - tabular
+  - data
+  help: One gene product identifier per line -- the foreground gene set to test for GO-term over-representation (same shape
+    as goenrichment's own `study` input).
+  label: Study/foreground gene list
+  multiple: false
+  name: study
+  optional: false
+  type: data
+- format:
+  - obo
+  - txt
+  - data
+  help: GO DAG in OBO plain-text format (e.g. go-basic.obo). Used to read each term's namespace (MF/BP/CC) and term name,
+    and its is_a/part_of parent graph when `relations` is enabled.
+  label: GO ontology structure file (OBO)
+  multiple: false
+  name: go_ontology_file
+  optional: false
+  type: data
+- format:
+  - tabular
+  help: Gene-to-GO-term annotation mapping (GAF, or a simple two-column gene/GO-id table). Also used, in full, as the population/background
+    gene set -- there is no separate population input, matching goenrichment's own default of deriving the population from
+    this file.
+  label: Gene-to-GO annotation reference
+  multiple: false
+  name: go_annotation_reference
+  optional: false
+  type: data
+- help: 'Only GO terms whose corrected p-value is at or below this cutoff are kept in the output tables. Source-specified
+    default: 0.05.'
+  label: Corrected p-value significance cutoff
+  max: null
+  min: null
+  name: cutoff
+  optional: false
+  type: float
+  validators: []
+  value: 0.05
+- help: 'Applied independently within each of the three domains (MF/BP/CC). Source-specified default: Benjamini-Hochberg.'
+  label: Multiple-test correction method
+  multiple: false
+  name: correction
+  optional: false
+  options:
+  - label: Benjamini-Hochberg (FDR)
+    selected: true
+    value: benjamini-hochberg
+  - label: Bonferroni
+    selected: false
+    value: bonferroni
+  - label: None (uncorrected)
+    selected: false
+    value: none
+  type: select
+  validators: []
+- help: 'If false, GO terms supported by only one study-list gene are dropped before correction and output. Source-specified
+    default: true (retain them).'
+  label: Retain singleton (single-gene) GO terms
+  name: singletons
+  optional: false
+  type: boolean
+  value: true
+- help: 'If true, a gene''s direct GO annotations are propagated to every ancestor term (via the OBO graph) before counting.
+    If false, only a gene''s own directly annotated terms are counted. Source-specified default: false.'
+  label: Propagate annotations through is_a/part_of ancestors
+  name: relations
+  optional: false
+  type: boolean
+  value: false
+license: null
+name: GO Term Hypergeometric Enrichment
+outputs:
+- discover_datasets: null
+  format: tabular
+  format_source: null
+  from_work_dir: mf_result.tsv
+  hidden: null
+  label: 'GO enrichment: Molecular Function'
+  metadata_source: null
+  name: mf_result
+  precreate_directory: false
+  type: data
+- discover_datasets: null
+  format: tabular
+  format_source: null
+  from_work_dir: bp_result.tsv
+  hidden: null
+  label: 'GO enrichment: Biological Process'
+  metadata_source: null
+  name: bp_result
+  precreate_directory: false
+  type: data
+- discover_datasets: null
+  format: tabular
+  format_source: null
+  from_work_dir: cc_result.tsv
+  hidden: null
+  label: 'GO enrichment: Cellular Component'
+  metadata_source: null
+  name: cc_result
+  precreate_directory: false
+  type: data
+profile: null
+requirements: []
+shell_command: python go_hypergeometric_enrichment.py
+tests: null
+version: 1.0.2
+xrefs: null
